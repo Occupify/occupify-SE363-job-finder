@@ -251,6 +251,15 @@ class PgVectorStorage:
                 )
                 return {row[0]: row[1] for row in cur.fetchall()}
 
+    def count_by_level(self) -> Dict[str, int]:
+        """Returns job count grouped by canonical job level."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COALESCE(NULLIF(job_level, ''), 'Unspecified'), COUNT(*) FROM jobs GROUP BY 1 ORDER BY 2 DESC;"
+                )
+                return {row[0]: row[1] for row in cur.fetchall()}
+
     def get_existing_ids(self, source: Optional[str] = None) -> Set[str]:
         """Fetch all stored job IDs in Postgres (optionally filtered by source)."""
         with self._get_connection() as conn:

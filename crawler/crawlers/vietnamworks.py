@@ -16,6 +16,7 @@ class VietnamWorksCrawler(BaseCrawler):
     IT_GROUP_FUNCTION_ID = "5"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "vietnamworks")
         super().__init__(**kwargs)
         self.parser = VietnamWorksParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()

@@ -17,6 +17,7 @@ class CareerLinkCrawler(BaseCrawler):
     IT_CATEGORY_PATH = "/viec-lam/cntt-phan-mem/19"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "careerlink")
         super().__init__(**kwargs)
         self.parser = CareerLinkParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()

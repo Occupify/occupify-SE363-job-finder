@@ -35,6 +35,22 @@ class JobPosting(BaseModel):
     is_closed: bool = False
     crawled_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+    def model_post_init(self, __context) -> None:
+        from crawler.models.level_matcher import LevelNormalizer
+        # Standardize job_level into the 5 canonical levels: Entry, Fresher, Junior, Middle, Senior
+        if not self.job_level or self.job_level not in ["Entry", "Fresher", "Junior", "Middle", "Senior"]:
+            self.job_level = LevelNormalizer.normalize(
+                title=self.title,
+                raw_level=self.job_level,
+                experience=self.experience,
+                requirements=self.requirements_text,
+            )
+        # Automatically classify role_category if not set
+        if not self.role_category:
+            from crawler.models.role_matcher import RoleClassifier
+            classifier = RoleClassifier()
+            self.role_category = classifier.classify(self.title, self.skills)
+
     def to_flat_dict(self) -> dict:
         """Flattens nested fields for tabular display and CSV/SQLite storage."""
         return {

@@ -17,6 +17,7 @@ class IndeedCrawler(BaseCrawler):
     BASE_URL = "https://vn.indeed.com"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "indeed")
         super().__init__(**kwargs)
         self.parser = IndeedParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()

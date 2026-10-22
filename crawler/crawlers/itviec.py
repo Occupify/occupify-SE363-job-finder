@@ -30,6 +30,7 @@ class ITviecCrawler(BaseCrawler):
     }
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "itviec")
         super().__init__(**kwargs)
         self.parser = ITviecParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()

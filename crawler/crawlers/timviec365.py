@@ -17,6 +17,7 @@ class TimViec365Crawler(BaseCrawler):
     IT_CATEGORY_PATH = "/viec-lam-it-phan-mem-c13v0"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "timviec365")
         super().__init__(**kwargs)
         self.parser = TimViec365Parser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()

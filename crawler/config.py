@@ -14,19 +14,62 @@ if not DEFAULT_ROLES_PATH.exists():
 
 # Crawling settings
 REQUEST_TIMEOUT = 25
-DEFAULT_DELAY_MIN = 1.0
-DEFAULT_DELAY_MAX = 2.2
-DEFAULT_MAX_RETRIES = 3
+DEFAULT_DELAY_MIN = 1.5
+DEFAULT_DELAY_MAX = 3.0
+DEFAULT_MAX_RETRIES = 4
 DEFAULT_HITS_PER_PAGE = 50
+
+# Modern desktop User-Agents pool for rotation
+USER_AGENTS_POOL = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+]
+
+# TLS impersonation profiles supported by curl_cffi
+IMPERSONATE_PROFILES = ["chrome124", "chrome120", "safari17_0", "edge101"]
+
+# Per-platform pacing & anti-bot policies
+DOMAIN_CRAWL_POLICIES = {
+    "vietnamworks": {
+        "delay_min": 1.0,
+        "delay_max": 2.0,
+        "cooldown_on_block": 25.0,
+    },
+    "itviec": {
+        "delay_min": 1.8,
+        "delay_max": 3.2,
+        "cooldown_on_block": 30.0,
+    },
+    "indeed": {
+        "delay_min": 3.0,
+        "delay_max": 5.5,
+        "cooldown_on_block": 45.0,
+    },
+    "topcv": {
+        "delay_min": 2.5,
+        "delay_max": 4.5,
+        "cooldown_on_block": 40.0,
+    },
+    "careerlink": {
+        "delay_min": 2.0,
+        "delay_max": 4.0,
+        "cooldown_on_block": 30.0,
+    },
+    "timviec365": {
+        "delay_min": 2.5,
+        "delay_max": 4.5,
+        "cooldown_on_block": 35.0,
+    },
+}
 
 # Default headers
 DEFAULT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
+    "User-Agent": USER_AGENTS_POOL[0],
     "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
 }
 
 # Redis settings

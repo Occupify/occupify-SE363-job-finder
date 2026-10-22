@@ -79,6 +79,17 @@ def show_stats(db_storage: Any, redis_dedup: Optional[RedisDeduplicator] = None)
             rtable.add_row(r_name, str(r_cnt))
         console.print(rtable)
 
+    # Levels summary
+    if hasattr(db_storage, "count_by_level"):
+        level_counts = db_storage.count_by_level()
+        if level_counts:
+            ltable = Table(title="🎓 Postings by Canonical Level", header_style="bold green")
+            ltable.add_column("Level", style="cyan")
+            ltable.add_column("Total Postings", justify="right", style="green")
+            for l_name, l_cnt in level_counts.items():
+                ltable.add_row(l_name, str(l_cnt))
+            console.print(ltable)
+
     if hasattr(db_storage, "count_embedded"):
         embedded_count = db_storage.count_embedded()
         console.print(f"[bold green]✨ Dense Embeddings in Database:[/bold green] {embedded_count} / {db_storage.count()}")

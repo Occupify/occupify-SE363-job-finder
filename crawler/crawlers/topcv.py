@@ -35,6 +35,7 @@ class TopCVCrawler(BaseCrawler):
     def __init__(self, **kwargs):
         # Default impersonate chrome124 to pass Cloudflare challenge
         kwargs.setdefault("impersonate", "chrome124")
+        kwargs.setdefault("domain_name", "topcv")
         super().__init__(**kwargs)
         self.parser = TopCVParser()
         self.current_page = 1
