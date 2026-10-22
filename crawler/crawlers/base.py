@@ -15,6 +15,7 @@ from crawler.config import (
     DOMAIN_CRAWL_POLICIES,
 )
 from crawler.models.job import JobPosting
+from crawler.storage.crawler_logger import CrawlerLogger
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +32,23 @@ class BaseCrawler(ABC):
         redis_dedup: Optional[Any] = None,
         **kwargs: Any,
     ):
-        self.redis_dedup = redis_dedup
+        self.crawler_name = (domain_name or getattr(self, "source", None) or self.__class__.__name__.replace("Crawler", "")).lower().strip()
+        self.crawler_logger = CrawlerLogger.get_logger(self.crawler_name)
         # Apply domain-specific policy if available
-        policy = DOMAIN_CRAWL_POLICIES.get(domain_name or "", {})
+        policy = DOMAIN_CRAWL_POLICIES.get(self.crawler_name, {})
         self.delay_min = delay_min if delay_min is not None else policy.get("delay_min", DEFAULT_DELAY_MIN)
         self.delay_max = delay_max if delay_max is not None else policy.get("delay_max", DEFAULT_DELAY_MAX)
         self.cooldown_on_block = policy.get("cooldown_on_block", 30.0)
         self.max_retries = max_retries
         self.timeout = timeout
         self.impersonate = impersonate or random.choice(IMPERSONATE_PROFILES)
+        self.redis_dedup = redis_dedup
         self.current_page: int = 1
         self._init_session()
+
+    def log_success(self, job: JobPosting, elapsed_ms: float = 0.0, url: Optional[str] = None) -> None:
+        """Logs a successful scrape event to the crawler's dedicated log file."""
+        self.crawler_logger.log_success(job, elapsed_ms=elapsed_ms, url=url)
 
     def _init_session(self) -> None:
         """Initializes or resets HTTP session with fresh headers and TLS profile."""
@@ -72,7 +79,9 @@ class BaseCrawler(ABC):
         if headers:
             req_headers.update(headers)
 
+        self.last_latency_ms: float = 0.0
         for attempt in range(1, self.max_retries + 1):
+            t0 = time.time()
             try:
                 if method.upper() == "POST":
                     resp = self.session.post(
@@ -90,11 +99,19 @@ class BaseCrawler(ABC):
                         timeout=self.timeout,
                     )
 
+                self.last_latency_ms = (time.time() - t0) * 1000.0
+
                 if resp.status_code == 200:
                     return resp
 
                 # Handle Rate Limit (429) or Cloudflare / PerimeterX Block (403)
                 elif resp.status_code in [429, 403]:
+                    self.crawler_logger.log_error(
+                        error_code=resp.status_code,
+                        error_message=f"WAF Rate Limit / Challenge (attempt {attempt}/{self.max_retries})",
+                        url=url,
+                        elapsed_ms=self.last_latency_ms,
+                    )
                     wait_time = self.cooldown_on_block + random.uniform(2.0, 8.0)
                     logger.warning(
                         f"Rate limit / WAF challenge (HTTP {resp.status_code}) on {url}. "
@@ -110,21 +127,45 @@ class BaseCrawler(ABC):
 
                 # Server transient errors (500, 502, 503, 504)
                 elif resp.status_code in [500, 502, 503, 504]:
+                    self.crawler_logger.log_error(
+                        error_code=resp.status_code,
+                        error_message=f"Server Error {resp.status_code} (attempt {attempt}/{self.max_retries})",
+                        url=url,
+                        elapsed_ms=self.last_latency_ms,
+                    )
                     wait_time = (2 ** attempt) + random.uniform(1.0, 3.0)
                     logger.warning(
                         f"Request to {url} failed with {resp.status_code}. Retrying in {wait_time:.1f}s (attempt {attempt}/{self.max_retries})"
                     )
                     time.sleep(wait_time)
                 else:
+                    self.crawler_logger.log_error(
+                        error_code=resp.status_code,
+                        error_message=f"Unhandled status {resp.status_code}",
+                        url=url,
+                        elapsed_ms=self.last_latency_ms,
+                    )
                     logger.error(f"Request to {url} returned unhandled status {resp.status_code}")
                     return resp
             except Exception as e:
+                self.last_latency_ms = (time.time() - t0) * 1000.0
+                self.crawler_logger.log_error(
+                    error_code="EXCEPTION",
+                    error_message=str(e),
+                    url=url,
+                    elapsed_ms=self.last_latency_ms,
+                )
                 wait_time = (2 ** attempt) + random.uniform(1.0, 3.0)
                 logger.warning(
                     f"Exception fetching {url}: {e}. Retrying in {wait_time:.1f}s (attempt {attempt}/{self.max_retries})"
                 )
                 time.sleep(wait_time)
 
+        self.crawler_logger.log_error(
+            error_code="MAX_RETRIES",
+            error_message=f"Exhausted {self.max_retries} attempts",
+            url=url,
+        )
         logger.error(f"Max retries reached for {url}")
         return None
 

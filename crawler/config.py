@@ -38,20 +38,10 @@ DOMAIN_CRAWL_POLICIES = {
         "delay_max": 2.0,
         "cooldown_on_block": 25.0,
     },
-    "itviec": {
-        "delay_min": 1.8,
-        "delay_max": 3.2,
-        "cooldown_on_block": 30.0,
-    },
-    "indeed": {
-        "delay_min": 3.0,
-        "delay_max": 5.5,
-        "cooldown_on_block": 45.0,
-    },
-    "topcv": {
-        "delay_min": 2.5,
-        "delay_max": 4.5,
-        "cooldown_on_block": 40.0,
+    "topdev": {
+        "delay_min": 1.0,
+        "delay_max": 2.0,
+        "cooldown_on_block": 25.0,
     },
     "careerlink": {
         "delay_min": 2.0,
@@ -62,6 +52,51 @@ DOMAIN_CRAWL_POLICIES = {
         "delay_min": 2.5,
         "delay_max": 4.5,
         "cooldown_on_block": 35.0,
+    },
+    "glints": {
+        "delay_min": 1.5,
+        "delay_max": 2.5,
+        "cooldown_on_block": 25.0,
+    },
+    "123job": {
+        "delay_min": 1.5,
+        "delay_max": 2.5,
+        "cooldown_on_block": 25.0,
+    },
+    "ybox": {
+        "delay_min": 1.5,
+        "delay_max": 2.5,
+        "cooldown_on_block": 25.0,
+    },
+    "itviec": {
+        "delay_min": 1.8,
+        "delay_max": 3.2,
+        "cooldown_on_block": 30.0,
+    },
+    "topcv": {
+        "delay_min": 2.5,
+        "delay_max": 4.5,
+        "cooldown_on_block": 40.0,
+    },
+    "jobsgo": {
+        "delay_min": 2.5,
+        "delay_max": 4.0,
+        "cooldown_on_block": 35.0,
+    },
+    "vieclam24h": {
+        "delay_min": 3.0,
+        "delay_max": 5.0,
+        "cooldown_on_block": 40.0,
+    },
+    "careerviet": {
+        "delay_min": 2.0,
+        "delay_max": 3.5,
+        "cooldown_on_block": 30.0,
+    },
+    "indeed": {
+        "delay_min": 3.0,
+        "delay_max": 5.5,
+        "cooldown_on_block": 45.0,
     },
 }
 

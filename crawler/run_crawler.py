@@ -33,12 +33,22 @@ from crawler.config import (
     DEFAULT_DELAY_MAX,
     DEFAULT_DB_PATH,
 )
-from crawler.crawlers.vietnamworks import VietnamWorksCrawler
-from crawler.crawlers.itviec import ITviecCrawler
-from crawler.crawlers.careerlink import CareerLinkCrawler
-from crawler.crawlers.timviec365 import TimViec365Crawler
-from crawler.crawlers.indeed import IndeedCrawler
-from crawler.crawlers.topcv import TopCVCrawler
+from crawler.crawlers import (
+    BaseCrawler,
+    VietnamWorksCrawler,
+    ITviecCrawler,
+    CareerLinkCrawler,
+    TimViec365Crawler,
+    IndeedCrawler,
+    TopCVCrawler,
+    TopDevCrawler,
+    GlintsCrawler,
+    CareerVietCrawler,
+    JobsGOCrawler,
+    Vieclam24hCrawler,
+    OneTwoThreeJobCrawler,
+    YboxCrawler,
+)
 from crawler.storage.state_manager import StateManager
 from crawler.storage.redis_dedup import RedisDeduplicator
 from crawler.storage.exporter import DataExporter
@@ -152,6 +162,13 @@ def handle_crawl(args):
         "timviec365": TimViec365Crawler,
         "indeed": IndeedCrawler,
         "topcv": TopCVCrawler,
+        "topdev": TopDevCrawler,
+        "glints": GlintsCrawler,
+        "careerviet": CareerVietCrawler,
+        "jobsgo": JobsGOCrawler,
+        "vieclam24h": Vieclam24hCrawler,
+        "123job": OneTwoThreeJobCrawler,
+        "ybox": YboxCrawler,
     }
 
     if args.source == "all":
@@ -219,6 +236,8 @@ def handle_crawl(args):
 
             try:
                 for job in crawler.crawl(**crawl_kwargs):
+                    # Dedicated inline text logging per crawler
+                    crawler.log_success(job, elapsed_ms=getattr(crawler, "last_latency_ms", 0.0))
                     # Save directly to PostgreSQL (with on-the-fly embedding)
                     should_embed = (embedder is not None)
                     db_storage.save_job(job, embed=should_embed, embedder=embedder)
@@ -240,6 +259,13 @@ def handle_crawl(args):
     state_manager.save()
     console.print(f"\n[bold green]🎉 Crawl finished! Total new jobs processed into database: {total_new}[/bold green]\n")
     show_stats(db_storage, redis_dedup)
+
+    # Strategy comparison leaderboard
+    try:
+        from crawler.storage.crawler_metrics import CrawlerMetricsCollector
+        CrawlerMetricsCollector().print_leaderboard()
+    except Exception as e:
+        logger.warning(f"Failed to display metrics leaderboard: {e}")
 
 
 def handle_stats(args):
@@ -299,7 +325,28 @@ def main():
 
     # Subcommand: crawl
     crawl_parser = subparsers.add_parser("crawl", help="Start crawling jobs directly into database")
-    crawl_parser.add_argument("--source", type=str, default="all", choices=["all", "vietnamworks", "itviec", "careerlink", "timviec365", "indeed", "topcv"], help="Platform to crawl")
+    crawl_parser.add_argument(
+        "--source",
+        type=str,
+        default="all",
+        choices=[
+            "all",
+            "vietnamworks",
+            "itviec",
+            "careerlink",
+            "timviec365",
+            "indeed",
+            "topcv",
+            "topdev",
+            "glints",
+            "careerviet",
+            "jobsgo",
+            "vieclam24h",
+            "123job",
+            "ybox",
+        ],
+        help="Platform to crawl",
+    )
     crawl_parser.add_argument("--role", type=str, default=None, help="Filter by role category (e.g. software, ai, data, devops_cloud, project)")
     crawl_parser.add_argument("--limit", type=int, default=50, help="Max jobs to crawl per platform")
     crawl_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
@@ -323,6 +370,10 @@ def main():
     crawl_parser.add_argument("--redis-port", type=int, default=REDIS_PORT, help="Redis port")
     crawl_parser.add_argument("--redis-db", type=int, default=REDIS_DB, help="Redis DB index")
     crawl_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
+
+    # Subcommand: metrics
+    metrics_parser = subparsers.add_parser("metrics", help="Show crawling strategy performance leaderboard across all 13 platforms")
+    metrics_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
 
     # Subcommand: stats
     stats_parser = subparsers.add_parser("stats", help="Show database and redis stats")
@@ -351,6 +402,9 @@ def main():
     args = parser.parse_args()
     if args.command == "crawl":
         handle_crawl(args)
+    elif args.command == "metrics":
+        from crawler.storage.crawler_metrics import CrawlerMetricsCollector
+        CrawlerMetricsCollector().print_leaderboard()
     elif args.command == "stats":
         handle_stats(args)
     elif args.command == "export":

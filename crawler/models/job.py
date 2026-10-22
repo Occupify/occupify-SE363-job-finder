@@ -13,7 +13,21 @@ class SalaryInfo(BaseModel):
 
 class JobPosting(BaseModel):
     id: str = Field(description="Unique composite ID format: source:original_id")
-    source: Literal["vietnamworks", "itviec", "careerlink", "timviec365", "indeed", "topcv"]
+    source: Literal[
+        "vietnamworks",
+        "itviec",
+        "careerlink",
+        "timviec365",
+        "indeed",
+        "topcv",
+        "topdev",
+        "glints",
+        "123job",
+        "ybox",
+        "jobsgo",
+        "vieclam24h",
+        "careerviet",
+    ]
     original_id: str
     url: str
     title: str
