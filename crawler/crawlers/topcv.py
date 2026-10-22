@@ -5,6 +5,7 @@ from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
+from crawler.models.freshness import JobFreshnessFilter
 from crawler.parsers.topcv import TopCVParser
 from crawler.storage.redis_dedup import RedisDeduplicator
 
@@ -50,8 +51,10 @@ class TopCVCrawler(BaseCrawler):
         domain: str = "software",
         sub_branch: Optional[str] = None,
         start_page: int = 1,
+        max_age_days: int = 30,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
@@ -136,6 +139,10 @@ class TopCVCrawler(BaseCrawler):
 
                 job = self.parser.parse(detail_resp.text, url=job_url)
                 if job:
+                    is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=max_age_days)
+                    if not is_active:
+                        logger.debug(f"[FRESHNESS DROP] Skipping {job.id} ({job.title}): {reason}")
+                        continue
                     if not self.redis_dedup.add_id(job.id):
                         continue
                     yield job

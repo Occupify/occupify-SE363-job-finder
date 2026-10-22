@@ -135,7 +135,9 @@ class BaseCrawler(ABC):
         max_pages: Optional[int] = None,
         query: Optional[str] = None,
         start_page: int = 1,
+        max_age_days: int = 30,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        **kwargs: Any,
     ) -> Generator[JobPosting, None, None]:
         pass

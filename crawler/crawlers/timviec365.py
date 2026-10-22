@@ -33,6 +33,7 @@ class TimViec365Crawler(BaseCrawler):
         max_age_days: int = 30,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
