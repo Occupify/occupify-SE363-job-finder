@@ -19,10 +19,11 @@ flowchart TD
         P3["CareerLink (JSON-LD)"]
         P4["TimViec365 (DOM)"]
         P5["Indeed VN (Hydrated JSON)"]
+        P6["TopCV (HTML/Cloudflare)"]
         CR["crawler/run_crawler.py"]
         RD[("Redis Dedup Cache\nSISMEMBER / SADD")]
         FF{"3-Stage Freshness\n& Expiry Filter"}
-        P1 & P2 & P3 & P4 & P5 --> CR
+        P1 & P2 & P3 & P4 & P5 & P6 --> CR
         CR <--> RD
         CR --> FF
     end
@@ -78,6 +79,7 @@ The crawler (`crawler/`) handles recruitment portals through two distinct mechan
    - **ITviec**: Scrapes 100% IT listings (`/it-jobs`) and role sub-branches (`backend-developer`, `data-engineer`, `ai-engineer`).
    - **CareerLink**: Traverses Category ID `19` (`/viec-lam/cntt-phan-mem/19?order=posted_date&sort=desc`).
    - **TimViec365**: Traverses Category code `c13v0`.
+   - **TopCV**: Traverses IT category code `cr257` and sub-branches (`cb258` to `cb269`).
 2. **Keyword Taxonomy Pattern via `roles.json`**:
    - **Indeed Vietnam**: Crawls targeted recruitment queries using parameterized search (`/jobs?q={role}&sort=date`), extracting state from hydrated JSON blobs (`window._initialData`).
 

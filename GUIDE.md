@@ -61,7 +61,7 @@ python3 -c "import psycopg; psycopg.connect('host=localhost port=5432 user=crawl
 
 ## 🕷️ 3. Running the Multi-Platform Crawler (Direct to PostgreSQL)
 
-The crawler collects postings from Vietnam's 5 premier portals: **VietnamWorks**, **ITviec**, **CareerLink**, **TimViec365**, and **Indeed Vietnam**, applying atomic Redis deduplication, 30-day freshness filtering, and **storing directly into PostgreSQL with on-the-fly vector embeddings** (no intermediate SQLite data lake needed).
+The crawler collects postings from Vietnam's 6 premier portals: **VietnamWorks**, **ITviec**, **TopCV**, **CareerLink**, **TimViec365**, and **Indeed Vietnam**, applying atomic Redis deduplication, 30-day freshness filtering, and **storing directly into PostgreSQL with on-the-fly vector embeddings** (no intermediate SQLite data lake needed).
 
 ### 3.1. Crawl Jobs from Specific Portals
 ```bash

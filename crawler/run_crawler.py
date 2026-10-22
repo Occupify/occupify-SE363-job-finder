@@ -155,7 +155,7 @@ def handle_crawl(args):
     }
 
     if args.source == "all":
-        targets = ["vietnamworks", "itviec", "careerlink", "timviec365", "indeed"]
+        targets = list(sources_map.keys())
     else:
         if args.source not in sources_map:
             console.print(f"[bold red]Unknown source:[/bold red] {args.source}")
@@ -214,7 +214,7 @@ def handle_crawl(args):
                 "on_page_start": make_page_callback(src_name),
                 "max_age_days": args.max_age_days,
             }
-            if src_name in ["indeed", "itviec"] and args.role:
+            if src_name in ["indeed", "itviec", "topcv"] and args.role:
                 crawl_kwargs["domain"] = args.role
 
             try:
