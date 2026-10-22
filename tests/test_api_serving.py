@@ -69,31 +69,14 @@ def test_compute_role_match():
 
 
 def test_compute_final_score_weights():
-    # Formula: 20% skills + 30% semantic + 30% experience + 20% role
-    skills_sc = 1.0
-    sem_sc = 0.80
-    exp_sc = 1.0
-    role_sc = 1.0
-
-    # Expected: 0.2*1.0 + 0.3*0.8 + 0.3*1.0 + 0.2*1.0 = 0.2 + 0.24 + 0.3 + 0.2 = 0.94
-    final = compute_final_score(skills_sc, sem_sc, exp_sc, role_sc)
-    assert final == pytest.approx(0.94, abs=1e-4)
-
-    # All 1.0 -> 1.0
-    assert compute_final_score(1.0, 1.0, 1.0, 1.0) == 1.0
-
-    # All 0.0 -> 0.0
-    assert compute_final_score(0.0, 0.0, 0.0, 0.0) == 0.0
-
-    # Test weight contributions individually:
-    # 20% skills alone
-    assert compute_final_score(1.0, 0.0, 0.0, 0.0) == pytest.approx(0.20, abs=1e-4)
-    # 30% semantic alone
-    assert compute_final_score(0.0, 1.0, 0.0, 0.0) == pytest.approx(0.30, abs=1e-4)
-    # 30% experience alone
-    assert compute_final_score(0.0, 0.0, 1.0, 0.0) == pytest.approx(0.30, abs=1e-4)
-    # 20% role alone
-    assert compute_final_score(0.0, 0.0, 0.0, 1.0) == pytest.approx(0.20, abs=1e-4)
+    # Final score directly evaluates cosine similarity between query and job embeddings
+    assert compute_final_score(0.85) == 0.85
+    assert compute_final_score(1.0) == 1.0
+    assert compute_final_score(0.0) == 0.0
+    assert compute_final_score(1.2) == 1.0  # Clamped to 1.0
+    assert compute_final_score(-0.1) == 0.0  # Clamped to 0.0
+    # Backward-compatible keyword arg
+    assert compute_final_score(0.5, semantic_score=0.92) == 0.92
 
 
 def test_metrics_endpoint():
@@ -103,12 +86,8 @@ def test_metrics_endpoint():
     data = response.json()
     assert "system_performance" in data
     assert "ai_quality" in data
-    assert "formula_weights" in data["ai_quality"]
-    weights = data["ai_quality"]["formula_weights"]
-    assert weights["skills_match"] == 0.20
-    assert weights["semantic_search"] == 0.30
-    assert weights["experience"] == 0.30
-    assert weights["role"] == 0.20
+    assert data["ai_quality"]["metric"] == "cosine_similarity"
+    assert data["ai_quality"]["vector_dimension"] == 1024
 
 
 def test_search_endpoint_with_filters():
@@ -135,8 +114,7 @@ def test_search_endpoint_with_filters():
         assert "Hồ Chí Minh" in data["target_locations"]
         assert len(data["jobs"]) > 0
         first_job = data["jobs"][0]
+        assert "similarity" in first_job
+        assert "rank" in first_job
         assert "final_score" in first_job
-        assert "semantic_score" in first_job
-        assert "skills_score" in first_job
-        assert "experience_score" in first_job
-        assert "role_score" in first_job
+        assert first_job["final_score"] == first_job["similarity"]

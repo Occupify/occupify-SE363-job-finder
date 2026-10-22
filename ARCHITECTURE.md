@@ -243,28 +243,24 @@ LIMIT %(top_k)s;
 
 ---
 
-## 5. Module Deep-Dive: Multi-Criteria Dynamic Recommendation Engine
+## 5. Module Deep-Dive: Similarity Scoring Engine
 
-The recommendation engine in [`services/api_serving.py`](file:///run/media/tienvm/WORK/UIT_AUTUMN2026-2027/Occupify/occupify-SE363-job-finder/services/api_serving.py) evaluates candidate-job compatibility across 4 weighted dimensions:
+The search and matching engine in [`services/api_serving.py`](file:///run/media/tienvm/WORK/UIT_AUTUMN2026-2027/Occupify/occupify-SE363-job-finder/services/api_serving.py) calculates candidate-to-job relevance directly using **Dense Vector Cosine Similarity**:
 
-$$\text{final\_score} = (0.20 \times S_{\text{skills}}) + (0.30 \times S_{\text{semantic}}) + (0.30 \times S_{\text{exp}}) + (0.20 \times S_{\text{role}})$$
+$$\text{similarity} = 1 - (\vec{u}_{\text{query}} \Leftrightarrow \vec{v}_{\text{job}}) = \frac{\vec{u} \cdot \vec{v}}{\|\vec{u}\|_2 \|\vec{v}\|_2} = \vec{u} \cdot \vec{v} \in [0.0, 1.0]$$
 
 ```mermaid
-pie title Recommendation Scoring Weights
-    "Semantic Vector Cosine (bge-m3)" : 30
-    "Experience Requirement Match" : 30
-    "Skills Coverage Overlap" : 20
-    "Role Category Alignment" : 20
+flowchart LR
+    Q["Search Query Text\n(skills, role, desc)"] --> EMB["bge-m3 Model\n(1024-d unit vector u)"]
+    DB[("PostgreSQL pgvector\n(1024-d unit vector v)")]
+    EMB & DB --> SIM["Cosine Similarity\nsimilarity = u · v"]
+    SIM --> OUT["Ranked Top-K Jobs\n(Ordered by similarity DESC)"]
 ```
 
-### 5.1. Detailed Calculation Mechanics
-
-| Dimension | Weight | Mathematical Function | Description |
-| :--- | :---: | :--- | :--- |
-| **`skills_match`** | **20%** | $S_{\text{skills}} = \frac{\|C_{\text{skills}} \cap J_{\text{skills}}\|}{\|C_{\text{skills}}\|}$ | Measures the proportion of candidate skills present in the job posting. Returns `1.0` if no skills are filtered. |
-| **`semantic_search`**| **30%** | $S_{\text{semantic}} = 1 - (\vec{u}_{\text{query}} \Leftrightarrow \vec{v}_{\text{job}})$ | Cosine similarity between query embedding and job embedding ($\in [0.0, 1.0]$). |
-| **`experience`** | **30%** | $S_{\text{exp}} = \max\left(0.0, 1.0 - \Delta_{\text{gap}} \times 0.25\right)$ | $\Delta_{\text{gap}} = \max(0, \text{Req}_{\text{exp}} - \text{Cand}_{\text{exp}})$. Full score if candidate meets/exceeds requirement; penalized $0.25/\text{year}$ of gap. |
-| **`role`** | **20%** | $S_{\text{role}} \in \{1.0, 0.2\}$ | Evaluates taxonomy alignment using [`RoleClassifier`](file:///run/media/tienvm/WORK/UIT_AUTUMN2026-2027/Occupify/occupify-SE363-job-finder/crawler/models/role_matcher.py). `1.0` if candidate target role matches job category or title; `0.2` if domain mismatch. |
+### 5.1. Calculation Mechanics
+- **Single Meaningful Metric**: Candidate matches are evaluated purely by the semantic cosine similarity between the input search embedding and datasource job embedding.
+- **Pushdown SQL Filter**: Level and location constraints are pushed into SQL (`job_level ILIKE ...` and `locations ILIKE ...`), while ranking is driven by pgvector's HNSW cosine distance `<=>`.
+- **Zero Extraneous Weights**: Bypasses arbitrary multi-tier weighting formulas, ensuring reproducible, deterministic vector search rankings.
 
 ---
 

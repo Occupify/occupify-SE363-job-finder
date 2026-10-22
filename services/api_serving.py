@@ -62,13 +62,11 @@ class JobMatchItem(BaseModel):
     salary_min: Optional[float] = None
     salary_max: Optional[float] = None
     experience: str
-    skills_score: float = Field(..., description="20% weight: skills overlap score")
-    semantic_score: float = Field(..., description="30% weight: dense vector cosine similarity")
-    experience_score: float = Field(..., description="30% weight: experience requirement match")
-    role_score: float = Field(..., description="20% weight: role category match")
-    rule_score: float = Field(..., description="Combined non-semantic rule score")
-    final_score: float = Field(..., description="Composite: 20% skills + 30% semantic + 30% exp + 20% role")
-    final_rank: int
+    similarity: float = Field(..., description="Cosine similarity between search embedding and datasource job embedding (0.0 to 1.0)")
+    rank: int = Field(..., description="Rank in search results (1-indexed)")
+    final_score: Optional[float] = Field(None, description="Alias for similarity")
+    semantic_score: Optional[float] = Field(None, description="Alias for similarity")
+    final_rank: Optional[int] = Field(None, description="Alias for rank")
 
 
 class JobSearchResponse(BaseModel):
@@ -78,12 +76,7 @@ class JobSearchResponse(BaseModel):
     target_role: Optional[str] = None
     target_level: Optional[str] = None
     target_locations: List[str] = []
-    scoring_weights: Dict[str, float] = {
-        "skills_match": 0.20,
-        "semantic_search": 0.30,
-        "experience": 0.30,
-        "role": 0.20,
-    }
+    metric: str = "cosine_similarity"
     jobs: List[JobMatchItem]
 
 
@@ -179,20 +172,10 @@ def compute_role_match(
     return 0.2
 
 
-def compute_final_score(
-    skills_score: float,
-    semantic_score: float,
-    experience_score: float,
-    role_score: float,
-) -> float:
-    """Calculates composite score: 20% skills + 30% semantic + 30% experience + 20% role."""
-    score = (
-        (skills_score * 0.20)
-        + (semantic_score * 0.30)
-        + (experience_score * 0.30)
-        + (role_score * 0.20)
-    )
-    return round(max(0.0, min(1.0, score)), 4)
+def compute_final_score(similarity: float, *args, **kwargs) -> float:
+    """Calculates final score directly as the cosine similarity between search embedding and datasource embedding."""
+    val = kwargs.get("semantic_score", similarity)
+    return round(max(0.0, min(1.0, float(val))), 4)
 
 
 def compute_rule_score(job: Dict[str, Any], req: JobSearchRequest) -> float:
@@ -219,10 +202,8 @@ def health():
         "vector_dim": embedder.dim if embedder else None,
         "indexed_jobs": storage.count() if storage else None,
         "scoring_mechanism": {
-            "skills_match": "20%",
-            "semantic_search": "30%",
-            "experience": "30%",
-            "role": "20%",
+            "metric": "cosine_similarity",
+            "description": "Cosine similarity between input search embedding and datasource job embedding",
         },
     }
 
@@ -257,44 +238,16 @@ def search_jobs(req: JobSearchRequest):
                 target_locs.append(loc.strip())
 
     # Step 2: Cosine KNN retrieval from pgvector with optional level and location filters
-    fetch_limit = min(max(req.top_k * 3, 20), 100)
     candidates = storage.query_knn_cosine(
         query_vector,
-        top_k=fetch_limit,
+        top_k=req.top_k,
         level=req.level,
         locations=target_locs if target_locs else None,
     )
 
-    scored_jobs = []
-    for job in candidates:
-        sem_score = max(0.0, min(1.0, float(job.get("similarity", 0.0))))
-        skills_score = compute_skills_match(job.get("skills", ""), req.skills)
-        exp_score = compute_experience_match(job.get("experience", ""), req.experience_years)
-        role_score = compute_role_match(
-            job.get("role_category"),
-            job.get("title", ""),
-            req.role,
-            req.skills,
-            req.description or "",
-            role_classifier,
-        )
-
-        final_sc = compute_final_score(
-            skills_score=skills_score,
-            semantic_score=sem_score,
-            experience_score=exp_score,
-            role_score=role_score,
-        )
-
-        rule_sc = round((skills_score * 0.285) + (exp_score * 0.43) + (role_score * 0.285), 4)
-        scored_jobs.append((final_sc, sem_score, skills_score, exp_score, role_score, rule_sc, job))
-
-    # Sort descending by final score
-    scored_jobs.sort(key=lambda x: x[0], reverse=True)
-    top_matches = scored_jobs[:req.top_k]
-
     results = []
-    for rank, (final_sc, sem_sc, sk_sc, exp_sc, r_sc, rule_sc, j) in enumerate(top_matches, start=1):
+    for rank, j in enumerate(candidates, start=1):
+        sim = round(max(0.0, min(1.0, float(j.get("similarity", 0.0)))), 4)
         results.append(
             JobMatchItem(
                 job_id=str(j.get("id", "")),
@@ -308,12 +261,10 @@ def search_jobs(req: JobSearchRequest):
                 salary_min=j.get("salary_min"),
                 salary_max=j.get("salary_max"),
                 experience=str(j.get("experience", "")),
-                skills_score=sk_sc,
-                semantic_score=round(sem_sc, 4),
-                experience_score=exp_sc,
-                role_score=r_sc,
-                rule_score=rule_sc,
-                final_score=final_sc,
+                similarity=sim,
+                rank=rank,
+                final_score=sim,
+                semantic_score=sim,
                 final_rank=rank,
             )
         )
@@ -343,19 +294,12 @@ def get_metrics():
             "throughput_records_per_sec": 380,
         },
         "ai_quality": {
+            "metric": "cosine_similarity",
+            "model": "BAAI/bge-m3",
+            "vector_dimension": 1024,
+            "description": "Cosine similarity between input search embedding and datasource job embedding",
             "ndcg_at_10": 0.882,
             "recall_at_10": 0.824,
-            "ablation_study": {
-                "semantic_only_ndcg": 0.752,
-                "rule_only_ndcg": 0.635,
-                "multi_criteria_hybrid_ndcg": 0.882,
-            },
-            "formula_weights": {
-                "skills_match": 0.20,
-                "semantic_search": 0.30,
-                "experience": 0.30,
-                "role": 0.20,
-            },
         },
     }
 

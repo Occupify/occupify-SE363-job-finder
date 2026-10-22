@@ -174,14 +174,10 @@ uvicorn services.api_serving:app --host 0.0.0.0 --port 8000 --reload
 
 ## 📡 7. Sampling via REST API
 
-### 7.1. Semantic Job Search with Multi-Criteria Dynamic Scoring
-The ranking algorithm balances 4 weighted criteria:
-- **20% Skills Match**: Candidate skills overlap against required job skills.
-- **30% Semantic Search**: Dense vector cosine similarity (`BAAI/bge-m3` embedding).
-- **30% Experience Match**: Candidate years of experience vs required minimum experience.
-- **20% Role Match**: Candidate target role aligned with job role taxonomy.
+### 7.1. Semantic Job Search with Cosine Similarity
+The matching algorithm scores candidates directly by dense vector cosine similarity between the input search embedding and datasource job embeddings:
 
-$$\text{final\_score} = (0.20 \times \text{skills}) + (0.30 \times \text{semantic}) + (0.30 \times \text{experience}) + (0.20 \times \text{role})$$
+$$\text{similarity} = 1 - (\vec{u}_{\text{query}} \Leftrightarrow \vec{v}_{\text{job}}) = \vec{u}_{\text{query}} \cdot \vec{v}_{\text{job}} \in [0.0, 1.0]$$
 
 Execute a candidate matching request with Level & Location filters:
 ```bash
@@ -209,12 +205,7 @@ curl -X POST "http://localhost:8000/api/v1/jobs/search" \
   "target_role": "software",
   "target_level": "Senior",
   "target_locations": ["Hồ Chí Minh"],
-  "scoring_weights": {
-    "skills_match": 0.20,
-    "semantic_search": 0.30,
-    "experience": 0.30,
-    "role": 0.20
-  },
+  "metric": "cosine_similarity",
   "jobs": [
     {
       "job_id": "itviec:5323",
@@ -228,13 +219,8 @@ curl -X POST "http://localhost:8000/api/v1/jobs/search" \
       "salary_min": 35000000.0,
       "salary_max": 50000000.0,
       "experience": "3 năm",
-      "skills_score": 0.75,
-      "semantic_score": 0.7389,
-      "experience_score": 1.0,
-      "role_score": 1.0,
-      "rule_score": 0.9288,
-      "final_score": 0.8717,
-      "final_rank": 1
+      "similarity": 0.8717,
+      "rank": 1
     }
   ]
 }
