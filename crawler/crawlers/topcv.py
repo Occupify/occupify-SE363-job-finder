@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.parsers.topcv import TopCVParser
+from crawler.storage.redis_dedup import RedisDeduplicator
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +33,13 @@ class TopCVCrawler(BaseCrawler):
         "game-dev": "cb269",
     }
 
-    def __init__(self, **kwargs):
+    def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
         # Default impersonate chrome124 to pass Cloudflare challenge
         kwargs.setdefault("impersonate", "chrome124")
         kwargs.setdefault("domain_name", "topcv")
-        super().__init__(**kwargs)
+        super().__init__(redis_dedup=redis_dedup, **kwargs)
         self.parser = TopCVParser()
+        self.redis_dedup = redis_dedup or RedisDeduplicator()
         self.current_page = 1
 
     def crawl(
@@ -119,6 +121,9 @@ class TopCVCrawler(BaseCrawler):
                 if id_match:
                     job_id = id_match.group(1)
                     composite_id = f"topcv:{job_id}"
+                    if self.redis_dedup.is_seen(composite_id):
+                        logger.debug(f"[REDIS SKIP] Job {composite_id} already crawled.")
+                        continue
                     if existing_ids and composite_id in existing_ids:
                         logger.debug(f"Skipping already stored TopCV job {composite_id}")
                         continue
@@ -131,6 +136,8 @@ class TopCVCrawler(BaseCrawler):
 
                 job = self.parser.parse(detail_resp.text, url=job_url)
                 if job:
+                    if not self.redis_dedup.add_id(job.id):
+                        continue
                     yield job
                     total_yielded += 1
                     if limit is not None and total_yielded >= limit:

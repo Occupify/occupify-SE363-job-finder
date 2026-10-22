@@ -28,7 +28,10 @@ class BaseCrawler(ABC):
         timeout: int = REQUEST_TIMEOUT,
         impersonate: Optional[str] = None,
         domain_name: Optional[str] = None,
+        redis_dedup: Optional[Any] = None,
+        **kwargs: Any,
     ):
+        self.redis_dedup = redis_dedup
         # Apply domain-specific policy if available
         policy = DOMAIN_CRAWL_POLICIES.get(domain_name or "", {})
         self.delay_min = delay_min if delay_min is not None else policy.get("delay_min", DEFAULT_DELAY_MIN)
