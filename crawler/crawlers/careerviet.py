@@ -1,0 +1,100 @@
+import logging
+import urllib.parse
+from typing import Generator, Optional, Set, Callable
+from bs4 import BeautifulSoup
+from crawler.crawlers.base import BaseCrawler
+from crawler.models.job import JobPosting
+from crawler.models.freshness import JobFreshnessFilter
+from crawler.parsers.careerviet import CareerVietParser
+from crawler.storage.redis_dedup import RedisDeduplicator
+
+logger = logging.getLogger(__name__)
+
+
+class CareerVietCrawler(BaseCrawler):
+    BASE_URL = "https://careerviet.vn"
+    # Category 26: CNTT - Phần mềm (IT / Software)
+    IT_PATH = "/viec-lam/cntt-phan-mem-c26-vi.html"
+
+    def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
+        kwargs.setdefault("domain_name", "careerviet")
+        kwargs.setdefault("impersonate", "chrome124")
+        super().__init__(redis_dedup=redis_dedup, **kwargs)
+        self.parser = CareerVietParser()
+        self.redis_dedup = redis_dedup or RedisDeduplicator()
+        self.current_page = 1
+
+    def crawl(
+        self,
+        limit: Optional[int] = None,
+        max_pages: Optional[int] = None,
+        query: Optional[str] = None,
+        domain: str = "software",
+        start_page: int = 1,
+        max_age_days: int = 30,
+        existing_ids: Optional[Set[str]] = None,
+        on_page_start: Optional[Callable[[int], None]] = None,
+        **kwargs,
+    ) -> Generator[JobPosting, None, None]:
+        page = start_page
+        total_yielded = 0
+
+        logger.info(
+            f"Starting CareerViet crawl: query='{query or ''}', start_page={start_page}, "
+            f"limit={limit}, max_pages={max_pages}"
+        )
+
+        while True:
+            if max_pages is not None and (page - start_page) >= max_pages:
+                logger.info(f"Reached max pages ({max_pages}) for CareerViet.")
+                break
+
+            self.current_page = page
+            if on_page_start:
+                on_page_start(page)
+
+            if query:
+                q_enc = urllib.parse.quote(query)
+                url = f"{self.BASE_URL}/viec-lam/{q_enc}-k-vi.html?page={page}"
+            else:
+                url = f"{self.BASE_URL}{self.IT_PATH}?page={page}"
+
+            resp = self.fetch(url)
+            if not resp or resp.status_code != 200:
+                logger.error(f"Failed to fetch CareerViet page {page} ({url})")
+                break
+
+            soup = BeautifulSoup(resp.text, "lxml")
+            items = soup.select("div.job-item")
+            if not items:
+                logger.info(f"No job items found on CareerViet page {page}. Ending crawl.")
+                break
+
+            logger.info(f"Found {len(items)} jobs on CareerViet page {page}")
+
+            for item in items:
+                posting = self.parser.parse(item)
+                if not posting:
+                    continue
+
+                if self.redis_dedup.is_seen(posting.id):
+                    continue
+                if existing_ids and posting.id in existing_ids:
+                    continue
+
+                is_active, reason = JobFreshnessFilter.is_active(posting, max_age_days=max_age_days)
+                if not is_active:
+                    continue
+
+                if not self.redis_dedup.add_id(posting.id):
+                    continue
+
+                yield posting
+                total_yielded += 1
+
+                if limit is not None and total_yielded >= limit:
+                    logger.info(f"Reached limit ({limit}) for CareerViet.")
+                    return
+
+            page += 1
+            self.sleep()

@@ -1,0 +1,30 @@
+# Crawler & Web Scraping
+curl_cffi>=0.16.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+pydantic>=2.7.0
+requests>=2.31.0
+openpyxl>=3.1.0
+
+# Terminal UI & Logging
+rich>=13.0.0
+
+# Storage & Caching
+redis>=5.0.0
+psycopg[binary]>=3.2.0
+pgvector>=0.3.0
+
+# AI Embeddings & Vector Operations
+sentence-transformers>=3.0.0
+fastembed>=0.4.0
+
+# FastAPI Microservices (Served AI & Serving Gateway)
+fastapi>=0.111.0
+uvicorn>=0.30.0
+
+# Streaming & Kafka
+kafka-python-ng>=2.2.0
+
+# Testing
+pytest>=8.0.0
+httpx>=0.27.0

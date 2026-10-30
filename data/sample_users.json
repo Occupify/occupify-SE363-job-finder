@@ -1,0 +1,42 @@
+[
+  {
+    "user_id": "u001",
+    "name": "Nguyen Van A",
+    "skills": ["Python", "FastAPI", "PostgreSQL", "Docker"],
+    "description": "Senior Backend Developer with 4 years building RESTful microservices and database optimization.",
+    "expected_salary": 35000000,
+    "experience_years": 4.0
+  },
+  {
+    "user_id": "u002",
+    "name": "Tran Thi B",
+    "skills": ["Python", "Apache Spark", "Kafka", "Data Engineering", "SQL"],
+    "description": "Data Engineer specializing in real-time streaming architectures, Kafka pipelines, and Big Data processing.",
+    "expected_salary": 45000000,
+    "experience_years": 3.0
+  },
+  {
+    "user_id": "u003",
+    "name": "Le Van C",
+    "skills": ["PyTorch", "Machine Learning", "Deep Learning", "NLP", "LLM"],
+    "description": "AI & ML Engineer experienced in fine-tuning LLMs, Sentence Transformers, and semantic vector retrieval.",
+    "expected_salary": 40000000,
+    "experience_years": 2.5
+  },
+  {
+    "user_id": "u004",
+    "name": "Pham Minh D",
+    "skills": ["React", "TypeScript", "Next.js", "TailwindCSS"],
+    "description": "Frontend Engineer focused on building responsive, high-performance web applications.",
+    "expected_salary": 25000000,
+    "experience_years": 2.0
+  },
+  {
+    "user_id": "u005",
+    "name": "Hoang Quoc E",
+    "skills": ["DevOps", "Kubernetes", "AWS", "CI/CD", "Terraform"],
+    "description": "Cloud & DevOps Specialist automating CI/CD pipelines, container orchestration, and cloud infrastructure.",
+    "expected_salary": 50000000,
+    "experience_years": 5.0
+  }
+]
