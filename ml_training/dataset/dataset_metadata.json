@@ -1,0 +1,74 @@
+{
+  "version": "v4",
+  "created_at": "2026-10-28 16:45:20",
+  "source_file": "d:\\Occupify\\dataset\\dataset\\job_recommendation_dataset_v4.csv",
+  "split_strategy": "GroupShuffleSplit(by session_id, random_state=42)",
+  "features_count": 23,
+  "feature_names": [
+    "semantic_similarity",
+    "skill_overlap_count",
+    "skill_coverage_ratio",
+    "unmatched_skills_count",
+    "jaccard_skill_similarity",
+    "user_skill_redundancy_ratio",
+    "user_skills_count",
+    "job_required_skills_count",
+    "is_category_match",
+    "level_gap",
+    "is_level_match",
+    "is_underqualified",
+    "is_overqualified",
+    "experience_gap",
+    "is_exp_qualified",
+    "relative_exp_ratio",
+    "job_salary",
+    "salary_gap",
+    "is_salary_negotiable",
+    "salary_ratio",
+    "is_salary_affordable",
+    "location_match",
+    "is_location_unknown"
+  ],
+  "target_col": "label",
+  "query_group_col": "session_id",
+  "split_summary": {
+    "total_rows": 82616,
+    "total_sessions": 26101,
+    "train": {
+      "file": "train.csv",
+      "rows": 57392,
+      "sessions": 18270,
+      "size_mb": 5.66,
+      "label_distribution": {
+        "0": 30566,
+        "1": 21840,
+        "2": 4021,
+        "3": 965
+      }
+    },
+    "val": {
+      "file": "val.csv",
+      "rows": 12664,
+      "sessions": 3915,
+      "size_mb": 1.25,
+      "label_distribution": {
+        "0": 6735,
+        "1": 4852,
+        "2": 858,
+        "3": 219
+      }
+    },
+    "test": {
+      "file": "test.csv",
+      "rows": 12560,
+      "sessions": 3916,
+      "size_mb": 1.24,
+      "label_distribution": {
+        "0": 6671,
+        "1": 4789,
+        "2": 860,
+        "3": 240
+      }
+    }
+  }
+}

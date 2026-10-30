@@ -1,0 +1,31 @@
+{
+  "evaluation_date": "2026-10-28 21:06:06",
+  "model_file": "D:\\Occupify\\occupify-SE363-job-finder\\ml_training\\models\\best_xgb_ranker.json",
+  "test_file": "D:\\Occupify\\occupify-SE363-job-finder\\ml_training\\dataset\\test.csv",
+  "total_test_rows": 12560,
+  "total_sessions": 3916,
+  "valid_evaluated_sessions": 3669,
+  "relevance_threshold": 1,
+  "inference_throughput_samples_per_sec": 1629359.71,
+  "metrics": {
+    "ndcg@1": 0.8066,
+    "ndcg@3": 0.8959,
+    "ndcg@5": 0.9118,
+    "ndcg@10": 0.9203,
+    "mrr": 0.9137,
+    "precision@1": 0.8327,
+    "recall@1": 0.6775,
+    "hit_rate@1": 0.8327,
+    "precision@3": 0.4443,
+    "recall@3": 0.9362,
+    "hit_rate@3": 0.9967,
+    "precision@5": 0.2965,
+    "recall@5": 0.9783,
+    "hit_rate@5": 0.9997,
+    "precision@10": 0.1583,
+    "recall@10": 0.9973,
+    "hit_rate@10": 1.0,
+    "map@5": 0.8889,
+    "map@10": 0.8971
+  }
+}
