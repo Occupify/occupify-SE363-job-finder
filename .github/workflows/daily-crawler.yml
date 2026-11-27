@@ -28,9 +28,9 @@ on:
           - timviec365
           - indeed
       limit:
-        description: 'Max jobs per platform'
+        description: 'Optional max jobs per platform (empty for unlimited/crawl all)'
         required: false
-        default: '50'
+        default: ''
       close_within_days:
         description: 'Freshness window: max days before job closes'
         required: false
@@ -114,22 +114,15 @@ jobs:
           REDIS_HOST: localhost
           REDIS_PORT: 6379
           SOURCE: ${{ inputs.source || 'all' }}
-          LIMIT: ${{ inputs.limit || '50' }}
+          LIMIT: ${{ inputs.limit || '' }}
           CLOSE_WITHIN_DAYS: ${{ inputs.close_within_days || '7' }}
           MAX_AGE_DAYS: ${{ inputs.max_age_days || '30' }}
         run: |
-          python crawler/run_crawler.py crawl \
-            --source "$SOURCE" \
-            --limit "$LIMIT" \
-            --close-within-days "$CLOSE_WITHIN_DAYS" \
-            --max-age-days "$MAX_AGE_DAYS" \
-            --pg-host localhost \
-            --pg-port 5432 \
-            --pg-db crawljd \
-            --pg-user occupify \
-            --pg-password occupify_secure_password_2026 \
-            --redis-host localhost \
-            --redis-port 6379
+          CMD="python crawler/run_crawler.py crawl --source $SOURCE --close-within-days $CLOSE_WITHIN_DAYS --max-age-days $MAX_AGE_DAYS --pg-host localhost --pg-port 5432 --pg-db crawljd --pg-user occupify --pg-password occupify_secure_password_2026 --redis-host localhost --redis-port 6379"
+          if [ -n "$LIMIT" ]; then
+            CMD="$CMD --limit $LIMIT"
+          fi
+          $CMD
 
       - name: Output Database Summary Statistics
         env:

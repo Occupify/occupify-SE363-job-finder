@@ -229,6 +229,7 @@ def handle_crawl(args):
 
         console.print(f"\n[bold blue]=== Crawling {src_name.upper()} (Start: Page {start_page}, In DB: {len(existing_ids)}) ===[/bold blue]")
 
+        effective_limit = args.limit if (args.limit and args.limit > 0) else None
         count = 0
         with Progress(
             SpinnerColumn(),
@@ -238,7 +239,7 @@ def handle_crawl(args):
             TimeElapsedColumn(),
             console=console,
         ) as progress:
-            task = progress.add_task(f"[cyan]Streaming from {src_name}...", total=args.limit)
+            task = progress.add_task(f"[cyan]Streaming from {src_name}...", total=effective_limit)
 
             def make_page_callback(sname):
                 def on_page(page_num):
@@ -246,7 +247,7 @@ def handle_crawl(args):
                 return on_page
 
             crawl_kwargs = {
-                "limit": args.limit,
+                "limit": effective_limit,
                 "max_pages": args.max_pages,
                 "start_page": start_page,
                 "existing_ids": existing_ids,
@@ -291,7 +292,7 @@ def handle_crawl(args):
                     total_new += 1
                     progress.advance(task, 1)
 
-                    if args.limit and count >= args.limit:
+                    if effective_limit and count >= effective_limit:
                         break
                 _flush_crawl_batch()
             except Exception as e:
@@ -423,7 +424,7 @@ def main():
         help="Platform to crawl",
     )
     crawl_parser.add_argument("--role", type=str, default=None, help="Filter by role category (e.g. software, ai, data, devops_cloud, project)")
-    crawl_parser.add_argument("--limit", type=int, default=50, help="Max jobs to crawl per platform")
+    crawl_parser.add_argument("--limit", type=int, default=None, help="Max jobs to crawl per platform (default: None, crawl all jobs)")
     crawl_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
     crawl_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
     crawl_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
@@ -484,7 +485,7 @@ def main():
     sched_parser.add_argument("--run-now", action="store_true", default=False, help="Execute an immediate crawl on start before scheduled wait")
     sched_parser.add_argument("--source", type=str, default="all", help="Platform to crawl")
     sched_parser.add_argument("--role", type=str, default=None, help="Filter by role category")
-    sched_parser.add_argument("--limit", type=int, default=50, help="Max jobs to crawl per platform")
+    sched_parser.add_argument("--limit", type=int, default=None, help="Max jobs to crawl per platform (default: None, crawl all jobs)")
     sched_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
     sched_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
     sched_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
