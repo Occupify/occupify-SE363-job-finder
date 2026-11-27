@@ -13,6 +13,7 @@ from typing import List, Dict, Any, Optional
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from services.embedder import JobEmbedder
@@ -33,7 +34,22 @@ app = FastAPI(
     title="Occupify Job Finder - Serving API",
     description="SE363 Job Recommendation & Multi-Criteria Search Engine (/api/jobs/**)",
     version="1.2.0",
+    docs_url="/api/jobs/docs",
+    redoc_url="/api/jobs/redoc",
+    openapi_url="/api/jobs/openapi.json",
 )
+
+
+@app.get("/docs", include_in_schema=False)
+async def redirect_docs() -> RedirectResponse:
+    """Redirect /docs to /api/jobs/docs."""
+    return RedirectResponse(url="/api/jobs/docs")
+
+
+@app.get("/openapi.json", include_in_schema=False)
+async def redirect_openapi() -> RedirectResponse:
+    """Redirect /openapi.json to /api/jobs/openapi.json."""
+    return RedirectResponse(url="/api/jobs/openapi.json")
 
 # Global instances
 embedder: Optional[JobEmbedder] = None
