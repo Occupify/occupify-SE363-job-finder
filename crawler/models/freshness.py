@@ -69,6 +69,7 @@ class JobFreshnessFilter:
         job: JobPosting,
         max_age_days: int = 30,
         now: Optional[datetime] = None,
+        close_within_days: Optional[int] = 7,
     ) -> Tuple[bool, str]:
         """
         Determines whether a job posting is active and fresh.
@@ -81,12 +82,15 @@ class JobFreshnessFilter:
             return False, "Job is closed / recruit closed"
 
         # 2. Check explicit expiration deadline
-        if job.expired_date:
-            exp_dt = parse_date_string(job.expired_date)
-            if exp_dt and exp_dt < current_time:
+        exp_dt = parse_date_string(job.expired_date) if job.expired_date else None
+        if exp_dt:
+            if exp_dt < current_time:
                 return False, f"Expired on {job.expired_date}"
+            if close_within_days is not None and exp_dt >= current_time + timedelta(days=close_within_days):
+                return False, f"Closing date {job.expired_date} is outside +{close_within_days}d window"
+            return True, "Active"
 
-        # 3. Check publication age cutoff
+        # 3. Check publication age cutoff (fallback when expired_date is None or unparseable)
         if job.posted_date and max_age_days > 0:
             post_dt = parse_date_string(job.posted_date)
             if post_dt:

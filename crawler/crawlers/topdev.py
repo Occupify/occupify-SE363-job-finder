@@ -1,8 +1,9 @@
 import logging
-from typing import Generator, Dict, Any, Optional
+from typing import Generator, Dict, Any, Optional, Set, Callable
 from crawler.crawlers.base import BaseCrawler
 from crawler.parsers.topdev import TopDevParser
 from crawler.models.job import JobPosting
+from crawler.models.freshness import JobFreshnessFilter
 
 logger = logging.getLogger(__name__)
 
@@ -17,14 +18,22 @@ class TopDevCrawler(BaseCrawler):
         super().__init__(**kwargs)
         self.parser = TopDevParser()
 
-    def get_job_urls(self, max_pages: Optional[int] = 5) -> Generator[Dict[str, Any], None, None]:
+    def get_job_urls(
+        self,
+        max_pages: Optional[int] = 5,
+        start_page: int = 1,
+        on_page_start: Optional[Callable[[int], None]] = None,
+    ) -> Generator[Dict[str, Any], None, None]:
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://topdev.vn/",
             "Origin": "https://topdev.vn",
         }
         pages = max_pages or 5
-        for page in range(1, pages + 1):
+        for page in range(start_page, start_page + pages):
+            self.current_page = page
+            if on_page_start:
+                on_page_start(page)
             url = f"{self.base_url}/jobs?fields[job]=id,title,salary,company,skills,address&page={page}&page_size=20"
             resp = self.fetch(url, headers=headers)
             if not resp or resp.status_code != 200:
@@ -41,11 +50,17 @@ class TopDevCrawler(BaseCrawler):
                 break
             for item in jobs:
                 yield item
+            self.sleep()
 
     def crawl(
         self,
-        max_pages: Optional[int] = None,
         limit: Optional[int] = None,
+        max_pages: Optional[int] = None,
+        start_page: int = 1,
+        max_age_days: int = 30,
+        close_within_days: Optional[int] = 7,
+        existing_ids: Optional[Set[str]] = None,
+        on_page_start: Optional[Callable[[int], None]] = None,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         count = 0
@@ -53,13 +68,20 @@ class TopDevCrawler(BaseCrawler):
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://topdev.vn/",
         }
-        for item in self.get_job_urls(max_pages=max_pages):
+        for item in self.get_job_urls(max_pages=max_pages, start_page=start_page, on_page_start=on_page_start):
             if limit and count >= limit:
                 break
             job_id = item.get("id")
             if not job_id:
                 continue
 
+            composite_id = f"topdev:{job_id}"
+            if self.redis_dedup and self.redis_dedup.is_seen(composite_id):
+                continue
+            if existing_ids and composite_id in existing_ids:
+                continue
+
+            self.sleep()
             detail_data = {}
             det_url = f"{self.base_url}/jobs/{job_id}"
             det_resp = self.fetch(det_url, headers=headers)
@@ -72,5 +94,13 @@ class TopDevCrawler(BaseCrawler):
             combined = {**item, **detail_data}
             job = self.parser.parse(combined, url=f"https://topdev.vn/detail-jobs/{job_id}")
             if job:
+                is_active, reason = JobFreshnessFilter.is_active(
+                    job, max_age_days=max_age_days, close_within_days=close_within_days
+                )
+                if not is_active:
+                    logger.debug(f"[FRESHNESS DROP] Skipping {job.id} ({job.title}): {reason}")
+                    continue
+                if self.redis_dedup and not self.redis_dedup.add_id(job.id):
+                    continue
                 count += 1
                 yield job

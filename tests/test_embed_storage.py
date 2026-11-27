@@ -85,3 +85,71 @@ def test_job_searcher_knn():
     assert isinstance(helper_ids, list)
     assert len(helper_ids) > 0
 
+
+def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
+    """Unit test verifying SQL filter clauses and strict_filters disabling fallback."""
+    executed_queries = []
+
+    class FakeCursor:
+        description = [("id",), ("title",), ("similarity",)]
+
+        def execute(self, sql, params=None):
+            executed_queries.append((sql, params))
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    storage = object.__new__(PgVectorStorage)
+    storage.dim = 1024
+    storage.conn_info = "mock"
+    monkeypatch.setattr(storage, "_get_connection", lambda statement_timeout_ms=None: FakeConn())
+
+    # 1. strict_filters=True should run exactly ONE query with location, level, platform filters only
+    res_strict = storage.query_knn_cosine(
+        query_vector=[0.1] * 1024,
+        top_k=5,
+        level="Senior",
+        locations=["Hồ Chí Minh"],
+        platforms=["itviec", "topcv"],
+        strict_filters=True,
+    )
+    assert res_strict == []
+    assert len(executed_queries) == 1
+    sql_strict, params_strict = executed_queries[0]
+    assert "job_level ILIKE %(level_pattern)s" in sql_strict
+    assert "locations ILIKE %(loc_pattern_0)s" in sql_strict
+    assert "source ILIKE %(plat_pattern_0)s" in sql_strict
+    assert "source ILIKE %(plat_pattern_1)s" in sql_strict
+    assert "role_category" not in sql_strict.split("FROM jobs")[0] or "role_pattern" not in sql_strict
+    assert "min_salary" not in sql_strict
+    assert params_strict["level_pattern"] == "%Senior%"
+    assert params_strict["loc_pattern_0"] == "%Hồ Chí Minh%"
+    assert params_strict["plat_pattern_0"] == "%itviec%"
+    assert params_strict["plat_pattern_1"] == "%topcv%"
+
+    # 2. strict_filters=False should execute fallback query when results < top_k
+    executed_queries.clear()
+    storage.query_knn_cosine(
+        query_vector=[0.1] * 1024,
+        top_k=5,
+        platforms="vietnamworks",
+        strict_filters=False,
+    )
+    assert len(executed_queries) == 2
+

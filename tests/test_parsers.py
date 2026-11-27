@@ -276,3 +276,167 @@ def test_indeed_parser():
     assert "Đà Nẵng" in job.locations
     assert job.role_category == "data"
     assert not job.is_closed
+
+
+def test_job123_parser_locations_and_dates():
+    from crawler.parsers.job123 import OneTwoThreeJobParser
+
+    parser = OneTwoThreeJobParser()
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+        {
+          "@type": "JobPosting",
+          "title": "Senior Python Engineer",
+          "hiringOrganization": {"@type": "Organization", "name": "Tech123"},
+          "jobLocation": [
+            {"@type": "Place", "address": {"addressLocality": "Quận 1", "addressRegion": "Hồ Chí Minh"}},
+            {"@type": "Place", "name": "Hà Nội"}
+          ],
+          "datePosted": "2026-10-05",
+          "validThrough": "2026-10-15T23:59:59Z",
+          "description": "<p>Build backend services.</p>"
+        }
+        </script>
+      </head>
+    </html>
+    """
+    job = parser.parse(html, url="https://123job.vn/viec-lam/senior-python-abc123")
+    assert job is not None
+    assert job.posted_date == "2026-10-05"
+    assert job.expired_date == "2026-10-15T23:59:59Z"
+    assert any("Hồ Chí Minh" in loc for loc in job.locations)
+    assert "Hà Nội" in job.locations
+
+    # HTML fallback location
+    html_fallback = """
+    <html><body>
+      <h1>Backend Java Developer</h1>
+      <a class="company-name">JavaCorp</a>
+      <div class="location">Đà Nẵng</div>
+      <div class="job-detail"><p>Java Spring Boot</p></div>
+    </body></html>
+    """
+    job_fb = parser.parse(html_fallback, url="https://123job.vn/viec-lam/java-dev-xyz999")
+    assert job_fb is not None
+    assert "Đà Nẵng" in job_fb.locations
+
+
+def test_jobsgo_parser_locations_and_dates():
+    from crawler.parsers.jobsgo import JobsGOParser
+
+    parser = JobsGOParser()
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+        {
+          "@type": "JobPosting",
+          "title": "Machine Learning Engineer",
+          "hiringOrganization": {"@type": "Organization", "name": "JobsGO AI"},
+          "jobLocation": {
+            "@type": "Place",
+            "address": {"addressLocality": "Cầu Giấy", "addressRegion": "Hà Nội"}
+          },
+          "datePosted": "2026-10-06",
+          "validThrough": "2026-10-16",
+          "description": "Train ML models."
+        }
+        </script>
+      </head>
+    </html>
+    """
+    job = parser.parse(html, url="https://jobsgo.vn/viec-lam/ml-engineer-445566.html")
+    assert job is not None
+    assert job.posted_date == "2026-10-06"
+    assert job.expired_date == "2026-10-16"
+    assert any("Hà Nội" in loc for loc in job.locations)
+
+    html_fallback = """
+    <html><body>
+      <h1>Frontend React Developer</h1>
+      <div class="company-name">ReactCo</div>
+      <span class="location">Hồ Chí Minh</span>
+      <div class="job-detail">Build React UI</div>
+    </body></html>
+    """
+    job_fb = parser.parse(html_fallback, url="https://jobsgo.vn/viec-lam/react-dev-778899.html")
+    assert job_fb is not None
+    assert "Hồ Chí Minh" in job_fb.locations
+
+
+def test_vieclam24h_parser_locations_and_dates():
+    from crawler.parsers.vieclam24h import Vieclam24hParser
+
+    parser = Vieclam24hParser()
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+        {
+          "@type": "JobPosting",
+          "title": "DevOps Engineer",
+          "hiringOrganization": {"@type": "Organization", "name": "Cloud24h"},
+          "jobLocation": [
+            {"@type": "Place", "address": {"addressRegion": "Đà Nẵng"}}
+          ],
+          "datePosted": "2026-10-07",
+          "validThrough": "2026-10-17T23:59:59+07:00",
+          "description": "Manage Kubernetes clusters."
+        }
+        </script>
+      </head>
+    </html>
+    """
+    job = parser.parse(html, url="https://vieclam24h.vn/it/devops-id112233.html")
+    assert job is not None
+    assert job.posted_date == "2026-10-07"
+    assert job.expired_date == "2026-10-17T23:59:59+07:00"
+    assert "Đà Nẵng" in job.locations
+
+    html_fallback = """
+    <html><body>
+      <h1>QA Automation Engineer</h1>
+      <div class="company-name">QA24h</div>
+      <div class="job-location">Hà Nội</div>
+      <div class="job-detail">Write pytest & playwright</div>
+    </body></html>
+    """
+    job_fb = parser.parse(html_fallback, url="https://vieclam24h.vn/it/qa-id334455.html")
+    assert job_fb is not None
+    assert "Hà Nội" in job_fb.locations
+
+
+def test_ybox_parser_locations_and_expired_date():
+    from crawler.parsers.ybox import YboxParser
+
+    parser = YboxParser()
+    # 1. Bracket tags + timeEnd
+    sample_bracket = {
+        "_id": "6178c488ab8ac546132b7468",
+        "title": "[HCM] TechCorp Tuyển Dụng Thực Tập Sinh Software Engineer 2026",
+        "nameCompany": "TechCorp Vietnam",
+        "summary": "Tuyển thực tập sinh lập trình viên.",
+        "timeEnd": "2026-10-18T23:59:59Z",
+    }
+    job1 = parser.parse(sample_bracket)
+    assert job1 is not None
+    assert "Hồ Chí Minh" in job1.locations
+    assert job1.expired_date == "2026-10-18T23:59:59Z"
+
+    # 2. [HN], [Đà Nẵng], [Remote] tags and city/location/expiredAt fields
+    sample_fields = {
+        "_id": "6178c488ab8ac546132b7469",
+        "title": "[HN] [Remote] Startup AI Tuyển Data Analyst",
+        "nameCompany": "Startup AI",
+        "city": "Đà Nẵng",
+        "summary": "Phân tích dữ liệu.",
+        "expiredAt": "2026-10-19",
+    }
+    job2 = parser.parse(sample_fields)
+    assert job2 is not None
+    assert "Đà Nẵng" in job2.locations
+    assert "Hà Nội" in job2.locations
+    assert "Remote" in job2.locations
+    assert job2.expired_date == "2026-10-19"

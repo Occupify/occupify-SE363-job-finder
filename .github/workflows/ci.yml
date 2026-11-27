@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-syntax:
+    name: Lint & Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install --no-cache-dir ruff
+
+      - name: Ruff critical checks (syntax & undefined names)
+        run: ruff check crawler services streaming producer tests --select E9,F63,F7,F82
+
+      - name: Compile-check Python modules
+        run: python -m compileall -q crawler services streaming producer ml_training
+
+  test:
+    name: Unit & Integration Tests
+    needs: lint-and-syntax
+    runs-on: ubuntu-latest
+    services:
+      pgvector:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: crawljd
+          POSTGRES_USER: crawljd
+          POSTGRES_PASSWORD: ${{ secrets.CI_PG_PASSWORD || 'ci_ephemeral_pw' }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U crawljd -d crawljd"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies (CPU Torch + requirements)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: Run pytest suite
+        env:
+          PYTHONPATH: .
+          PG_HOST: localhost
+          PG_PORT: "5432"
+          PG_DB: crawljd
+          PG_USER: crawljd
+          PG_PASSWORD: ${{ secrets.CI_PG_PASSWORD || 'ci_ephemeral_pw' }}
+          REDIS_HOST: localhost
+          REDIS_PORT: "6379"
+        run: pytest tests/ -v --junitxml=pytest-results.xml
+
+      - name: Upload JUnit test report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-results
+          path: pytest-results.xml
+
+  docker-build-check:
+    name: Docker Build Check
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: occupify-api:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

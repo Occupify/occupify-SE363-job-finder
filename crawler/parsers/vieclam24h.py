@@ -1,9 +1,38 @@
 import json
 import re
-from typing import Optional, Union, Dict, Any
+from typing import Optional, Union, Dict, Any, List
 from bs4 import BeautifulSoup
 from crawler.models.job import JobPosting, SalaryInfo
 from crawler.parsers.base import BaseParser, clean_html, parse_salary_text
+
+
+def _extract_jsonld_locations(raw_loc: Any) -> List[str]:
+    """Extracts deduplicated location strings from Schema.org JobPosting.jobLocation."""
+    locations: List[str] = []
+    items = raw_loc if isinstance(raw_loc, list) else ([raw_loc] if raw_loc else [])
+    for item in items:
+        if isinstance(item, str):
+            val = item.strip()
+            if val and val not in locations:
+                locations.append(val)
+        elif isinstance(item, dict):
+            addr = item.get("address")
+            parts: List[str] = []
+            if isinstance(addr, dict):
+                for key in ("addressLocality", "addressRegion"):
+                    val = str(addr.get(key) or "").strip()
+                    if val and val not in parts:
+                        parts.append(val)
+                if not parts and addr.get("name"):
+                    parts.append(str(addr["name"]).strip())
+            elif isinstance(addr, str) and addr.strip():
+                parts.append(addr.strip())
+            if not parts and item.get("name"):
+                parts.append(str(item["name"]).strip())
+            loc_str = ", ".join(parts)
+            if loc_str and loc_str not in locations:
+                locations.append(loc_str)
+    return locations
 
 
 class Vieclam24hParser(BaseParser):
@@ -74,6 +103,10 @@ class Vieclam24hParser(BaseParser):
             if resp and resp not in desc:
                 parts.append(f"Mô tả chi tiết:\n{resp}")
 
+            locations = _extract_jsonld_locations(data.get("jobLocation"))
+            expired_date = str(data["validThrough"]).strip() if data.get("validThrough") else None
+            posted_date = str(data["datePosted"]).strip() if data.get("datePosted") else None
+
             return JobPosting(
                 id=f"vieclam24h:{job_id}",
                 source="vieclam24h",
@@ -81,8 +114,11 @@ class Vieclam24hParser(BaseParser):
                 url=url,
                 title=title,
                 company_name=company_name,
+                locations=locations,
                 salary=salary,
                 skills=[s for s in skills if s],
+                posted_date=posted_date,
+                expired_date=expired_date,
                 description_text="\n\n".join(filter(None, parts)) or f"{title} tại {company_name}",
             )
 
@@ -94,6 +130,9 @@ class Vieclam24hParser(BaseParser):
 
             company_el = soup.select_one("a[href*='/nha-tuyen-dung/'], div.company-name, h2")
             company_name = company_el.get_text(strip=True) if company_el else "Vieclam24h Employer"
+
+            loc_el = soup.select_one("div.location, span.location, .job-location, .address, a[href*='tinh-thanh']")
+            locations = [loc_el.get_text(" ", strip=True)] if loc_el and loc_el.get_text(strip=True) else []
 
             salary_el = soup.select_one("p.salary, span.salary, div.salary")
             salary_raw = salary_el.get_text(strip=True) if salary_el else "Thương lượng"
@@ -108,6 +147,7 @@ class Vieclam24hParser(BaseParser):
                 url=url,
                 title=title,
                 company_name=company_name,
+                locations=locations,
                 salary=parse_salary_text(salary_raw),
                 description_text=desc_text,
             )

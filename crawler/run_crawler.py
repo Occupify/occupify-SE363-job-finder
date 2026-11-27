@@ -118,6 +118,14 @@ def handle_crawl(args):
         db_storage = SQLiteStorage(args.sqlite)
         embedder = None
     else:
+        # 1. Initialize Embedder first so PgVectorStorage matches embedder.dim
+        embedder = None
+        if not args.no_embed:
+            from services.embedder import JobEmbedder
+            console.print("[bold cyan]Loading SentenceTransformer embedding model for on-the-fly vectorization...[/bold cyan]")
+            embedder = JobEmbedder()
+            console.print(f"[bold green]✓ Embedder ready. Vector dimension:[/bold green] {embedder.dim}")
+
         from services.storage.pgvector_storage import PgVectorStorage
         console.print(f"[bold cyan]🚀 Connecting directly to PostgreSQL vector database ({args.pg_host}:{args.pg_port}/{args.pg_db})...[/bold cyan]")
         try:
@@ -127,22 +135,35 @@ def handle_crawl(args):
                 dbname=args.pg_db,
                 user=args.pg_user,
                 password=args.pg_password,
+                dim=embedder.dim if embedder else 1024,
             )
             console.print(f"[bold green]✓ Connected to PostgreSQL. Current stored jobs: {db_storage.count()}[/bold green]")
         except Exception as e:
             console.print(f"[bold red]❌ Failed to connect to PostgreSQL: {e}[/bold red]")
-            console.print("[yellow]Hint: Ensure your PostgreSQL container is running (e.g. 'podman start crawljd-pgvector')[/yellow]")
+            console.print("[yellow]Hint: Ensure your PostgreSQL container is running (e.g. 'podman start occupify-pgvector')[/yellow]")
             sys.exit(1)
 
-        # 2. Initialize Embedder if embedding on-the-fly
-        embedder = None
-        if not args.no_embed:
-            from services.embedder import JobEmbedder
-            console.print("[bold cyan]Loading SentenceTransformer embedding model for on-the-fly vectorization...[/bold cyan]")
-            embedder = JobEmbedder()
-            console.print(f"[bold green]✓ Embedder ready. Vector dimension:[/bold green] {embedder.dim}")
-
     state_manager = StateManager()
+
+    # Optional Kafka producer
+    kafka_producer = None
+    if getattr(args, "kafka", False):
+        try:
+            import json
+            from kafka import KafkaProducer
+
+            kafka_producer = KafkaProducer(
+                bootstrap_servers=args.kafka_bootstrap,
+                value_serializer=lambda v: json.dumps(v, ensure_ascii=False, default=str).encode("utf-8"),
+                key_serializer=lambda k: str(k).encode("utf-8") if k else None,
+            )
+            console.print(f"[bold green]✓ Kafka producer connected ({args.kafka_bootstrap}) -> topic 'job-posting-stream'[/bold green]")
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                f"Kafka unreachable ({args.kafka_bootstrap}): {e}. Continuing without Kafka streaming."
+            )
+            console.print(f"[yellow]⚠️ Warning: Kafka unreachable ({e}). Continuing without Kafka streaming.[/yellow]")
+            kafka_producer = None
 
     # 3. Initialize Redis Deduplicator & sync from database
     redis_dedup = RedisDeduplicator(
@@ -184,16 +205,17 @@ def handle_crawl(args):
         console.print(f"[bold cyan]Role taxonomy filter:[/bold cyan] {args.role}")
 
     total_new = 0
+    stop_requested = False
 
     def sigint_handler(sig, frame):
-        console.print("\n[bold yellow]⚠️ Crawl interrupted by user! Gracefully shutting down...[/bold yellow]")
-        state_manager.save()
-        show_stats(db_storage, redis_dedup)
-        sys.exit(0)
+        nonlocal stop_requested
+        stop_requested = True
 
     signal.signal(signal.SIGINT, sigint_handler)
 
     for src_name in targets:
+        if stop_requested:
+            break
         crawler_cls = sources_map[src_name]
         crawler = crawler_cls(
             delay_min=args.delay_min,
@@ -230,33 +252,69 @@ def handle_crawl(args):
                 "existing_ids": existing_ids,
                 "on_page_start": make_page_callback(src_name),
                 "max_age_days": args.max_age_days,
+                "close_within_days": getattr(args, "close_within_days", 7),
             }
             if src_name in ["indeed", "itviec", "topcv"] and args.role:
                 crawl_kwargs["domain"] = args.role
 
+            batch_buffer = []
+            batch_size = 32
+
+            def _flush_crawl_batch():
+                if not batch_buffer:
+                    return
+                if args.sqlite:
+                    for item in batch_buffer:
+                        db_storage.save_job(item)
+                else:
+                    db_storage.save_jobs(batch_buffer, embed=(embedder is not None), embedder=embedder)
+                if kafka_producer is not None:
+                    for item in batch_buffer:
+                        try:
+                            fut = kafka_producer.send("job-posting-stream", key=item.id, value=item.to_flat_dict())
+                            if hasattr(fut, "get"):
+                                fut.get(timeout=10)
+                        except Exception as ke:
+                            logging.getLogger(__name__).warning(f"Failed to emit job {item.id} to Kafka: {ke}")
+                batch_buffer.clear()
+
             try:
                 for job in crawler.crawl(**crawl_kwargs):
+                    if stop_requested:
+                        break
                     # Dedicated inline text logging per crawler
                     crawler.log_success(job, elapsed_ms=getattr(crawler, "last_latency_ms", 0.0))
-                    # Save directly to PostgreSQL (with on-the-fly embedding)
-                    should_embed = (embedder is not None)
-                    db_storage.save_job(job, embed=should_embed, embedder=embedder)
+                    batch_buffer.append(job)
+                    if len(batch_buffer) >= batch_size:
+                        _flush_crawl_batch()
                     count += 1
                     total_new += 1
                     progress.advance(task, 1)
 
                     if args.limit and count >= args.limit:
                         break
+                _flush_crawl_batch()
             except Exception as e:
+                _flush_crawl_batch()
                 console.print(f"[bold red]❌ Error during {src_name} crawl: {e}[/bold red]")
                 logging.exception(e)
                 state_manager.save_checkpoint(src_name, getattr(crawler, "current_page", start_page), crawled_count=count, status="failed")
                 continue
 
+        if stop_requested:
+            console.print("\n[bold yellow]⚠️ Crawl interrupted by user! Saved progress cleanly.[/bold yellow]")
+            break
+
         state_manager.mark_completed(src_name)
         console.print(f"[green]✓ Completed {src_name}:[/green] {count} new active jobs processed directly into database.")
 
     state_manager.save()
+    if kafka_producer is not None:
+        try:
+            kafka_producer.flush()
+            kafka_producer.close()
+        except Exception as ke:
+            logging.getLogger(__name__).warning(f"Error closing Kafka producer: {ke}")
     console.print(f"\n[bold green]🎉 Crawl finished! Total new jobs processed into database: {total_new}[/bold green]\n")
     show_stats(db_storage, redis_dedup)
 
@@ -265,7 +323,7 @@ def handle_crawl(args):
         from crawler.storage.crawler_metrics import CrawlerMetricsCollector
         CrawlerMetricsCollector().print_leaderboard()
     except Exception as e:
-        logger.warning(f"Failed to display metrics leaderboard: {e}")
+        logging.getLogger(__name__).warning(f"Failed to display metrics leaderboard: {e}")
 
 
 def handle_stats(args):
@@ -301,22 +359,39 @@ def handle_export(args):
         user=args.pg_user,
         password=args.pg_password,
     )
-    jobs = db_storage.get_all_jobs()
+    page_size = 500
+    offset = 0
+    exported = 0
     if args.format == "csv":
         import csv
         with open(args.output, "w", newline="", encoding="utf-8") as f:
-            if jobs:
-                writer = csv.DictWriter(f, fieldnames=list(jobs[0].keys()))
-                writer.writeheader()
-                writer.writerows(jobs)
-        console.print(f"[bold green]Exported {len(jobs)} jobs to CSV:[/bold green] {args.output}")
+            writer = None
+            while True:
+                batch = db_storage.get_all_jobs(limit=page_size, offset=offset)
+                if not batch:
+                    break
+                for j in batch:
+                    j.pop("embedding", None)
+                if writer is None:
+                    writer = csv.DictWriter(f, fieldnames=list(batch[0].keys()))
+                    writer.writeheader()
+                writer.writerows(batch)
+                exported += len(batch)
+                offset += page_size
+        console.print(f"[bold green]Exported {exported} jobs to CSV:[/bold green] {args.output}")
     elif args.format == "jsonl":
         import json
         with open(args.output, "w", encoding="utf-8") as f:
-            for j in jobs:
-                j.pop("embedding", None)  # Omit large raw float arrays from readable jsonl
-                f.write(json.dumps(j, ensure_ascii=False, default=str) + "\n")
-        console.print(f"[bold green]Exported {len(jobs)} jobs to JSONL:[/bold green] {args.output}")
+            while True:
+                batch = db_storage.get_all_jobs(limit=page_size, offset=offset)
+                if not batch:
+                    break
+                for j in batch:
+                    j.pop("embedding", None)
+                    f.write(json.dumps(j, ensure_ascii=False, default=str) + "\n")
+                exported += len(batch)
+                offset += page_size
+        console.print(f"[bold green]Exported {exported} jobs to JSONL:[/bold green] {args.output}")
 
 
 def main():
@@ -351,6 +426,9 @@ def main():
     crawl_parser.add_argument("--limit", type=int, default=50, help="Max jobs to crawl per platform")
     crawl_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
     crawl_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
+    crawl_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
+    crawl_parser.add_argument("--kafka", action="store_true", default=False, help="Emit crawled jobs to Kafka topic job-posting-stream")
+    crawl_parser.add_argument("--kafka-bootstrap", type=str, default="localhost:9092", help="Kafka bootstrap servers")
     crawl_parser.add_argument("--delay-min", type=float, default=DEFAULT_DELAY_MIN, help="Minimum request delay in seconds")
     crawl_parser.add_argument("--delay-max", type=float, default=DEFAULT_DELAY_MAX, help="Maximum request delay in seconds")
     crawl_parser.add_argument("--skip-existing", action="store_true", default=True, help="Skip already stored IDs")

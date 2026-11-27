@@ -1,9 +1,11 @@
 import logging
-from typing import Generator, Optional
+import re
+from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
 from crawler.crawlers.base import BaseCrawler
 from crawler.parsers.job123 import OneTwoThreeJobParser
 from crawler.models.job import JobPosting
+from crawler.models.freshness import JobFreshnessFilter
 
 logger = logging.getLogger(__name__)
 
@@ -18,10 +20,18 @@ class OneTwoThreeJobCrawler(BaseCrawler):
         super().__init__(**kwargs)
         self.parser = OneTwoThreeJobParser()
 
-    def get_job_urls(self, max_pages: Optional[int] = 5) -> Generator[str, None, None]:
+    def get_job_urls(
+        self,
+        max_pages: Optional[int] = 5,
+        start_page: int = 1,
+        on_page_start: Optional[Callable[[int], None]] = None,
+    ) -> Generator[str, None, None]:
         seen = set()
         pages = max_pages or 5
-        for page in range(1, pages + 1):
+        for page in range(start_page, start_page + pages):
+            self.current_page = page
+            if on_page_start:
+                on_page_start(page)
             url = f"{self.base_url}/tuyen-dung?k=IT&page={page}"
             resp = self.fetch(url)
             if not resp or resp.status_code != 200:
@@ -41,22 +51,46 @@ class OneTwoThreeJobCrawler(BaseCrawler):
 
             if found == 0:
                 break
+            self.sleep()
 
     def crawl(
         self,
-        max_pages: Optional[int] = None,
         limit: Optional[int] = None,
+        max_pages: Optional[int] = None,
+        start_page: int = 1,
+        max_age_days: int = 30,
+        close_within_days: Optional[int] = 7,
+        existing_ids: Optional[Set[str]] = None,
+        on_page_start: Optional[Callable[[int], None]] = None,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         count = 0
-        for url in self.get_job_urls(max_pages=max_pages):
+        for url in self.get_job_urls(max_pages=max_pages, start_page=start_page, on_page_start=on_page_start):
             if limit and count >= limit:
                 break
+
+            m = re.search(r"-([a-zA-Z0-9]+)(?:\?|$)", url)
+            if m:
+                composite_id = f"123job:{m.group(1)}"
+                if self.redis_dedup and self.redis_dedup.is_seen(composite_id):
+                    continue
+                if existing_ids and composite_id in existing_ids:
+                    continue
+
+            self.sleep()
             resp = self.fetch(url)
             if not resp or resp.status_code != 200:
                 continue
 
             job = self.parser.parse(resp.text, url=url)
             if job:
+                is_active, reason = JobFreshnessFilter.is_active(
+                    job, max_age_days=max_age_days, close_within_days=close_within_days
+                )
+                if not is_active:
+                    logger.debug(f"[FRESHNESS DROP] Skipping {job.id} ({job.title}): {reason}")
+                    continue
+                if self.redis_dedup and not self.redis_dedup.add_id(job.id):
+                    continue
                 count += 1
                 yield job
