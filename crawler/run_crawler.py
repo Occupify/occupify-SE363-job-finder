@@ -477,9 +477,57 @@ def main():
     export_parser.add_argument("--pg-password", type=str, default=PG_PASSWORD, help="PostgreSQL password")
     export_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
 
+    # Subcommand: schedule (daily automated crawl)
+    sched_parser = subparsers.add_parser("schedule", help="Run automated daily crawler on a schedule")
+    sched_parser.add_argument("--time", type=str, default="08:00", help="Daily execution time in 24h HH:MM (default: 08:00)")
+    sched_parser.add_argument("--interval-hours", type=float, default=None, help="Alternative fixed interval in hours (e.g. 24)")
+    sched_parser.add_argument("--run-now", action="store_true", default=False, help="Execute an immediate crawl on start before scheduled wait")
+    sched_parser.add_argument("--source", type=str, default="all", help="Platform to crawl")
+    sched_parser.add_argument("--role", type=str, default=None, help="Filter by role category")
+    sched_parser.add_argument("--limit", type=int, default=50, help="Max jobs to crawl per platform")
+    sched_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
+    sched_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
+    sched_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
+    sched_parser.add_argument("--kafka", action="store_true", default=False, help="Emit crawled jobs to Kafka topic")
+    sched_parser.add_argument("--kafka-bootstrap", type=str, default="localhost:9092", help="Kafka bootstrap servers")
+    sched_parser.add_argument("--delay-min", type=float, default=DEFAULT_DELAY_MIN, help="Minimum request delay")
+    sched_parser.add_argument("--delay-max", type=float, default=DEFAULT_DELAY_MAX, help="Maximum request delay")
+    sched_parser.add_argument("--skip-existing", action="store_true", default=True, help="Skip already stored IDs")
+    sched_parser.add_argument("--resume", action="store_true", default=False, help="Resume from last checkpoint")
+    sched_parser.add_argument("--no-embed", action="store_true", default=False, help="Disable vector embedding")
+    sched_parser.add_argument("--sqlite", type=str, default=None, help="Optional SQLite path")
+    sched_parser.add_argument("--pg-host", type=str, default=PG_HOST, help="PostgreSQL host")
+    sched_parser.add_argument("--pg-port", type=int, default=PG_PORT, help="PostgreSQL port")
+    sched_parser.add_argument("--pg-db", type=str, default=PG_DB, help="PostgreSQL database name")
+    sched_parser.add_argument("--pg-user", type=str, default=PG_USER, help="PostgreSQL user")
+    sched_parser.add_argument("--pg-password", type=str, default=PG_PASSWORD, help="PostgreSQL password")
+    sched_parser.add_argument("--redis-host", type=str, default=REDIS_HOST, help="Redis host")
+    sched_parser.add_argument("--redis-port", type=int, default=REDIS_PORT, help="Redis port")
+    sched_parser.add_argument("--redis-db", type=int, default=REDIS_DB, help="Redis DB index")
+    sched_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
+
     args = parser.parse_args()
     if args.command == "crawl":
         handle_crawl(args)
+    elif args.command == "schedule":
+        setup_logger(args.verbose)
+        from crawler.scheduler import DailyCrawlerScheduler
+
+        def _job():
+            handle_crawl(args)
+
+        scheduler = DailyCrawlerScheduler(
+            crawl_fn=_job,
+            run_time=args.time,
+            interval_hours=args.interval_hours,
+            run_now=args.run_now,
+        )
+        console.print("[bold cyan]🗓️  Occupify Daily Crawler Scheduler started.[/bold cyan]")
+        if args.interval_hours:
+            console.print(f"Interval mode: every [bold green]{args.interval_hours}[/bold green] hours")
+        else:
+            console.print(f"Daily mode: runs at [bold green]{args.time}[/bold green] every morning")
+        scheduler.start()
     elif args.command == "metrics":
         from crawler.storage.crawler_metrics import CrawlerMetricsCollector
         CrawlerMetricsCollector().print_leaderboard()
