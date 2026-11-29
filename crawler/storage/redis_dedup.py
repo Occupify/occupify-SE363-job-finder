@@ -1,5 +1,5 @@
 import logging
-from typing import Optional, Set
+from typing import Any, Optional, Set
 import redis
 from crawler.storage.sqlite_storage import SQLiteStorage
 

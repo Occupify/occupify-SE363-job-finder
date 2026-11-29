@@ -1,9 +1,38 @@
 import json
 import re
-from typing import Optional, Union, Dict, Any
+from typing import Optional, Union, Dict, Any, List
 from bs4 import BeautifulSoup
 from crawler.models.job import JobPosting, SalaryInfo
 from crawler.parsers.base import BaseParser, clean_html, parse_salary_text
+
+
+def _extract_jsonld_locations(raw_loc: Any) -> List[str]:
+    """Extracts deduplicated location strings from Schema.org JobPosting.jobLocation."""
+    locations: List[str] = []
+    items = raw_loc if isinstance(raw_loc, list) else ([raw_loc] if raw_loc else [])
+    for item in items:
+        if isinstance(item, str):
+            val = item.strip()
+            if val and val not in locations:
+                locations.append(val)
+        elif isinstance(item, dict):
+            addr = item.get("address")
+            parts: List[str] = []
+            if isinstance(addr, dict):
+                for key in ("addressLocality", "addressRegion"):
+                    val = str(addr.get(key) or "").strip()
+                    if val and val not in parts:
+                        parts.append(val)
+                if not parts and addr.get("name"):
+                    parts.append(str(addr["name"]).strip())
+            elif isinstance(addr, str) and addr.strip():
+                parts.append(addr.strip())
+            if not parts and item.get("name"):
+                parts.append(str(item["name"]).strip())
+            loc_str = ", ".join(parts)
+            if loc_str and loc_str not in locations:
+                locations.append(loc_str)
+    return locations
 
 
 class OneTwoThreeJobParser(BaseParser):
@@ -72,6 +101,10 @@ class OneTwoThreeJobParser(BaseParser):
             if resp and resp not in desc:
                 parts.append(f"Mô tả chi tiết:\n{resp}")
 
+            locations = _extract_jsonld_locations(data.get("jobLocation"))
+            expired_date = str(data["validThrough"]).strip() if data.get("validThrough") else None
+            posted_date = str(data["datePosted"]).strip() if data.get("datePosted") else None
+
             return JobPosting(
                 id=f"123job:{job_id}",
                 source="123job",
@@ -79,7 +112,10 @@ class OneTwoThreeJobParser(BaseParser):
                 url=url,
                 title=title,
                 company_name=company_name,
+                locations=locations,
                 salary=salary,
+                posted_date=posted_date,
+                expired_date=expired_date,
                 description_text="\n\n".join(filter(None, parts)) or f"{title} tại {company_name}",
             )
 
@@ -91,6 +127,9 @@ class OneTwoThreeJobParser(BaseParser):
 
             company_el = soup.select_one("a.company-name, div.company-name, .company")
             company_name = company_el.get_text(strip=True) if company_el else "123job Employer"
+
+            loc_el = soup.select_one("div.location, span.location, .job-location, .address, .item-location, a[href*='dia-diem']")
+            locations = [loc_el.get_text(" ", strip=True)] if loc_el and loc_el.get_text(strip=True) else []
 
             salary_el = soup.select_one("span.salary, div.salary, .item-salary")
             salary_raw = salary_el.get_text(strip=True) if salary_el else "Thương lượng"
@@ -105,6 +144,7 @@ class OneTwoThreeJobParser(BaseParser):
                 url=url,
                 title=title,
                 company_name=company_name,
+                locations=locations,
                 salary=parse_salary_text(salary_raw),
                 description_text=desc_text,
             )

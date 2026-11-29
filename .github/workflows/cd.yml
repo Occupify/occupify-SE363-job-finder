@@ -1,0 +1,101 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "Optional existing image tag (e.g. sha-abcdef...) to deploy/rollback to"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    name: Build, Smoke-Check & Push Image
+    if: ${{ inputs.rollback_tag == '' }}
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Container import smoke check
+        run: |
+          docker run --rm ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }} \
+            python -c "import services.api_serving, streaming.job_consumer; print('Image smoke OK')"
+
+  deploy:
+    name: Deploy to Target Host
+    needs: build-and-push
+    if: ${{ always() && (needs.build-and-push.result == 'success' || inputs.rollback_tag != '') && (vars.ENABLE_DEPLOY == 'true' || inputs.rollback_tag != '') }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Resolve target image tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.rollback_tag }}" ]; then
+            echo "target=${{ inputs.rollback_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=${{ needs.build-and-push.outputs.image_tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy via SSH & verify /health
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          BASTION_HOST: ${{ secrets.BASTION_HOST }}
+          BASTION_USER: ${{ secrets.BASTION_USER }}
+          BASTION_KEY: ${{ secrets.BASTION_SSH_KEY }}
+          TARGET_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.target }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          SSH_CMD="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new"
+          if [ -n "$BASTION_HOST" ] && [ -n "$BASTION_KEY" ]; then
+            echo "$BASTION_KEY" > ~/.ssh/bastion_key
+            chmod 600 ~/.ssh/bastion_key
+            BASTION_USER_VAL=${BASTION_USER:-ubuntu}
+            SSH_CMD="$SSH_CMD -o ProxyCommand=\"ssh -i ~/.ssh/bastion_key -o StrictHostKeyChecking=accept-new -W %h:%p $BASTION_USER_VAL@$BASTION_HOST\""
+          fi
+
+          $SSH_CMD "$DEPLOY_USER@$DEPLOY_HOST" "
+            docker pull $TARGET_IMAGE && \
+            docker rm -f occupify-api || true && \
+            docker run -d --name occupify-api --restart unless-stopped \
+              -p 8000:8000 --env-file /opt/occupify/.env $TARGET_IMAGE && \
+            for i in \$(seq 1 30); do curl -sf http://127.0.0.1:8000/health && exit 0; sleep 2; done; \
+            echo 'Healthcheck failed — re-run CD workflow_dispatch with previous rollback_tag' && exit 1
+          "
