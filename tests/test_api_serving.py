@@ -433,7 +433,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     assert resp_post.status_code == 200
     data_post = resp_post.json()
     assert data_post["ranking_model"] == "xgb_ranker"
-    assert data_post["target_locations"] == ["Hồ Chí Minh"]
+    assert data_post["target_locations"] == ["Ho Chi Minh"]
     assert data_post["target_platforms"] == ["topcv"]
     assert data_post["total_matches"] == 2
 
@@ -1069,7 +1069,7 @@ def test_job_match_item_includes_url_across_search_and_cv_search(monkeypatch, tm
 
 
 def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypatch, tmp_path):
-    """Verify Swagger OpenAPI exposes pure $ref enums (no anyOf wrapper) and empty strings map cleanly."""
+    """Verify Swagger OpenAPI exposes pure array-of-$ref enums (no anyOf wrapper) and empty strings map cleanly."""
     app.openapi_schema = None
     schema = app.openapi()
     comps = schema["components"]["schemas"]
@@ -1079,20 +1079,31 @@ def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypa
         assert enum_name in comps
         assert "enum" in comps[enum_name]
 
-    # /api/jobs/cv-search form fields use direct $ref (native Swagger UI dropdowns, not anyOf text boxes)
+    # /api/jobs/cv-search form fields use direct array-of-$ref for multi-choice dropdowns, and single $ref for status
     cv_ref = schema["paths"]["/api/jobs/cv-search"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
     cv_props = comps[cv_ref.split("/")[-1]]["properties"]
-    assert cv_props["location"]["$ref"] == "#/components/schemas/JobLocationFilter"
-    assert cv_props["level"]["$ref"] == "#/components/schemas/JobLevelFilter"
-    assert cv_props["platform"]["$ref"] == "#/components/schemas/JobPlatformFilter"
+    for field_name, enum_name in (
+        ("location", "JobLocationFilter"),
+        ("level", "JobLevelFilter"),
+        ("platform", "JobPlatformFilter"),
+    ):
+        assert "anyOf" not in cv_props[field_name]
+        assert cv_props[field_name]["type"] == "array"
+        assert cv_props[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
+    assert "anyOf" not in cv_props["status"]
     assert cv_props["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
-    assert "anyOf" not in cv_props["location"]
 
-    # GET /api/jobs/search query params also expose direct enum $refs
+    # GET /api/jobs/search query params also expose direct array-of-$ref for multi-choice filters and single $ref for status
     get_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/search"]["get"]["parameters"]}
-    assert get_params["location"]["$ref"] == "#/components/schemas/JobLocationFilter"
-    assert get_params["level"]["$ref"] == "#/components/schemas/JobLevelFilter"
-    assert get_params["platform"]["$ref"] == "#/components/schemas/JobPlatformFilter"
+    for field_name, enum_name in (
+        ("location", "JobLocationFilter"),
+        ("level", "JobLevelFilter"),
+        ("platform", "JobPlatformFilter"),
+    ):
+        assert "anyOf" not in get_params[field_name]
+        assert get_params[field_name]["type"] == "array"
+        assert get_params[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
+    assert "anyOf" not in get_params["status"]
     assert get_params["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
 
     # Empty strings in multipart form (Swagger "Send empty value") map cleanly to None
@@ -1128,3 +1139,181 @@ def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypa
     f_body = r_filters.json()
     assert f_body["statuses"]["RECRUITING"] == 2
     assert f_body["platforms"][0]["value"] == "vietnamworks"
+
+
+def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatch, tmp_path):
+    """Verify multi-choice location/level/platform filters across GET, POST JSON, and multipart cv-search."""
+    fake_storage = _FakeStorage(_sample_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+    monkeypatch.setattr(api_mod, "ranker", None)
+
+    client = TestClient(app)
+
+    # 1. GET /api/jobs/search with repeated query params
+    r_get_rep = client.get(
+        "/api/jobs/search",
+        params=[
+            ("q", "Python Backend"),
+            ("location", "Hồ Chí Minh"),
+            ("location", "Hà Nội"),
+            ("level", "Middle"),
+            ("level", "Senior"),
+            ("platform", "vietnamworks"),
+            ("platform", "itviec"),
+            ("status", "RECRUITING"),
+            ("strict_filters", "true"),
+            ("top_k", "5"),
+        ],
+    )
+    assert r_get_rep.status_code == 200
+    b_rep = r_get_rep.json()
+    assert b_rep["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert b_rep["target_levels"] == ["Middle", "Senior"]
+    assert b_rep["target_level"] == "Middle, Senior"
+    assert b_rep["target_platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["strict_filters"] is True
+
+    # 2. GET /api/jobs/search with comma-separated query strings (exact enum values, no synonym mapping)
+    r_get_csv = client.get(
+        "/api/jobs/search",
+        params={
+            "q": "Python Backend",
+            "location": "Ho Chi Minh, Ha Noi",
+            "level": "Middle, Senior",
+            "platform": "vietnamworks, itviec",
+            "strict_filters": "true",
+        },
+    )
+    assert r_get_csv.status_code == 200
+    b_csv = r_get_csv.json()
+    assert b_csv["target_locations"] == ["Ho Chi Minh", "Ha Noi"]
+    assert b_csv["target_levels"] == ["Middle", "Senior"]
+    assert b_csv["target_platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["locations"] == ["Ho Chi Minh", "Ha Noi"]
+    assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+
+    # 3. POST /api/jobs/search JSON with locations/levels/platforms arrays
+    r_post = client.post(
+        "/api/jobs/search",
+        json={
+            "keyword": "Python Backend",
+            "locations": ["Hồ Chí Minh", "Hà Nội"],
+            "levels": ["Middle", "Senior"],
+            "platforms": ["vietnamworks", "itviec"],
+            "status": "RECRUITING",
+            "strict_filters": True,
+            "top_k": 5,
+        },
+    )
+    assert r_post.status_code == 200
+    b_post = r_post.json()
+    assert b_post["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert b_post["target_levels"] == ["Middle", "Senior"]
+    assert b_post["target_level"] == "Middle, Senior"
+    assert b_post["target_platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["strict_filters"] is True
+
+    # 4. POST /api/jobs/cv-search with repeated multipart form fields
+    cv_bytes = b"Backend Engineer with Python, FastAPI, PostgreSQL, Docker experience."
+    r_cv_rep = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume_rep.txt", cv_bytes, "text/plain")},
+        data={
+            "location": ["Hồ Chí Minh", "Hà Nội"],
+            "level": ["Middle", "Senior"],
+            "platform": ["vietnamworks", "itviec"],
+            "status": "RECRUITING",
+            "strict_filters": "true",
+        },
+    )
+    assert r_cv_rep.status_code == 200
+    b_cv_rep = r_cv_rep.json()
+    assert b_cv_rep["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert b_cv_rep["target_levels"] == ["Middle", "Senior"]
+    assert b_cv_rep["target_level"] == "Middle, Senior"
+    assert b_cv_rep["target_platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["strict_filters"] is True
+
+    # 5. POST /api/jobs/cv-search with comma-separated form strings
+    r_cv_csv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume_csv.txt", cv_bytes, "text/plain")},
+        data={
+            "location": "Hồ Chí Minh, Hà Nội",
+            "level": "Middle, Senior",
+            "platform": "vietnamworks, itviec",
+        },
+    )
+    assert r_cv_csv.status_code == 200
+    b_cv_csv = r_cv_csv.json()
+    assert b_cv_csv["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert b_cv_csv["target_levels"] == ["Middle", "Senior"]
+    assert b_cv_csv["target_platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
+    assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+
+    # 6. POST /api/jobs/cv-search with empty strings -> coerced to None (no explicit overrides; falls back to CV profile)
+    r_cv_empty = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume_empty.txt", b"Python FastAPI developer building APIs", "text/plain")},
+        data={"location": "", "level": "", "platform": ""},
+    )
+    assert r_cv_empty.status_code == 200
+    b_cv_empty = r_cv_empty.json()
+    assert fake_storage.last_kwargs["locations"] is None
+    assert fake_storage.last_kwargs["platforms"] is None
+    assert fake_storage.last_kwargs["level"] == b_cv_empty["extracted_profile"]["inferred_level"]
+
+    # 6b. GET /api/jobs/search with empty strings -> coerced to None cleanly
+    r_get_empty = client.get(
+        "/api/jobs/search",
+        params={"q": "Python", "location": "", "level": "", "platform": ""},
+    )
+    assert r_get_empty.status_code == 200
+    assert fake_storage.last_kwargs["locations"] is None
+    assert fake_storage.last_kwargs["level"] is None
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    # 7. Invalid item inside a multi-choice list -> HTTP 422 across POST JSON, GET, and cv-search
+    r_bad_post = client.post(
+        "/api/jobs/search",
+        json={"keyword": "Python", "levels": ["Senior", "InvalidLevel"]},
+    )
+    assert r_bad_post.status_code == 422
+
+    r_bad_get_rep = client.get(
+        "/api/jobs/search",
+        params=[("q", "Python"), ("level", "Senior"), ("level", "InvalidLevel")],
+    )
+    assert r_bad_get_rep.status_code == 422
+
+    r_bad_get_csv = client.get(
+        "/api/jobs/search",
+        params={"q": "Python", "level": "Senior,InvalidLevel"},
+    )
+    assert r_bad_get_csv.status_code == 422
+
+    r_bad_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume_bad.txt", cv_bytes, "text/plain")},
+        data={"level": ["Senior", "InvalidLevel"]},
+    )
+    assert r_bad_cv.status_code == 422
+
+    # 8. Synonyms like 'HCMC' / 'Saigon' are strictly rejected (no synonym mapping)
+    assert client.get("/api/jobs/search", params={"q": "Python", "location": "HCMC"}).status_code == 422
+    assert client.post("/api/jobs/search", json={"keyword": "Python", "locations": ["Saigon"]}).status_code == 422

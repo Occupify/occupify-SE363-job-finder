@@ -135,16 +135,43 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     assert sql_strict.count("is_closed = 0") == 1
     assert "is_closed," in sql_strict or "is_closed " in sql_strict.split("FROM jobs")[0]
     assert "expired_date" in sql_strict.split("FROM jobs")[0]
-    assert "job_level ILIKE %(level_pattern)s" in sql_strict
-    assert "locations ILIKE %(loc_pattern_0)s" in sql_strict
-    assert "source ILIKE %(plat_pattern_0)s" in sql_strict
-    assert "source ILIKE %(plat_pattern_1)s" in sql_strict
+    assert "job_level LIKE %(level_pattern)s" in sql_strict
+    assert "title ILIKE" not in sql_strict
+    assert "title LIKE" not in sql_strict
+    assert "locations LIKE %(loc_pattern_0)s" in sql_strict
+    assert "loc_pattern_1" not in sql_strict
+    assert "source LIKE %(plat_pattern_0)s" in sql_strict
+    assert "source LIKE %(plat_pattern_1)s" in sql_strict
+    assert "ILIKE" not in sql_strict
     assert "role_category" not in sql_strict.split("FROM jobs")[0] or "role_pattern" not in sql_strict
     assert "min_salary" not in sql_strict
     assert params_strict["level_pattern"] == "%Senior%"
     assert params_strict["loc_pattern_0"] == "%Hồ Chí Minh%"
     assert params_strict["plat_pattern_0"] == "%itviec%"
     assert params_strict["plat_pattern_1"] == "%topcv%"
+
+    # 1b. Multi-choice level + locations + platforms use exact LIKE OR groups with zero synonym expansion
+    executed_queries.clear()
+    storage.query_knn_cosine(
+        query_vector=[0.1] * 1024,
+        top_k=5,
+        level=["Middle", "Senior"],
+        locations=["Ho Chi Minh", "Ha Noi"],
+        platforms=["vietnamworks", "itviec"],
+        strict_filters=True,
+    )
+    assert len(executed_queries) == 1
+    sql_multi, params_multi = executed_queries[0]
+    assert "(job_level LIKE %(level_pattern_0)s OR job_level LIKE %(level_pattern_1)s)" in sql_multi
+    assert "(locations LIKE %(loc_pattern_0)s OR locations LIKE %(loc_pattern_1)s)" in sql_multi
+    assert "(source LIKE %(plat_pattern_0)s OR source LIKE %(plat_pattern_1)s)" in sql_multi
+    assert "ILIKE" not in sql_multi
+    assert "title" not in sql_multi.split("WHERE")[1]
+    assert params_multi["level_pattern_0"] == "%Middle%"
+    assert params_multi["level_pattern_1"] == "%Senior%"
+    assert params_multi["loc_pattern_0"] == "%Ho Chi Minh%"
+    assert params_multi["loc_pattern_1"] == "%Ha Noi%"
+    assert "loc_pattern_2" not in params_multi
 
     # 2. strict_filters=False should execute fallback query when results < top_k, preserving status filter
     executed_queries.clear()

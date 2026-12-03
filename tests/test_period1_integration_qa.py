@@ -1255,29 +1255,68 @@ def test_stage6_live_job_renewal_and_cv_dedup_quota(live_storage, monkeypatch, t
 
 
 def test_live_enum_location_aliases_and_filter_options(live_storage):
-    """Verify canonical Enum location filter ('Hồ Chí Minh') matches unaccented DB rows ('Ho Chi Minh', 'HCMC')."""
+    """Verify exact LIKE filtering (no synonym expansion) and multi-choice level/location queries on live Postgres."""
     storage, _ = live_storage
     vec = _make_unit_vector(axis=17)
-    hcm_unaccented = _make_job_dict(
+    hcm_ascii = _make_job_dict(
         "qa_p1_enum_hcm_ascii",
         source="vietnamworks",
         title="Backend Python Engineer HCM",
-        locations="Ho Chi Minh, HCMC",
+        locations="Ho Chi Minh",
         is_closed=0,
     )
-    hcm_unaccented["job_level"] = "Middle"
-    hn_unaccented = _make_job_dict(
+    hcm_ascii["job_level"] = "Middle"
+    hcm_synonym = _make_job_dict(
+        "qa_p1_enum_hcm_synonym",
+        source="vietnamworks",
+        title="Backend Python Engineer HCMC",
+        locations="HCMC",
+        is_closed=0,
+    )
+    hcm_synonym["job_level"] = "Middle"
+    hn_ascii = _make_job_dict(
         "qa_p1_enum_hn_ascii",
         source="vietnamworks",
         title="Backend Python Engineer HN",
         locations="Ha Noi",
         is_closed=0,
     )
-    hn_unaccented["job_level"] = "Senior"
-    storage.save_batch([(hcm_unaccented, vec, "hcm"), (hn_unaccented, vec, "hn")])
+    hn_ascii["job_level"] = "Senior"
+    dn_junior = _make_job_dict(
+        "qa_p1_enum_dn_junior",
+        source="vietnamworks",
+        title="Backend Python Engineer DN",
+        locations="Da Nang",
+        is_closed=0,
+    )
+    dn_junior["job_level"] = "Junior"
+    storage.save_batch(
+        [
+            (hcm_ascii, vec, "hcm"),
+            (hcm_synonym, vec, "hcmc"),
+            (hn_ascii, vec, "hn"),
+            (dn_junior, vec, "dn"),
+        ]
+    )
 
-    # Searching canonical 'Hồ Chí Minh' strictly matches 'Ho Chi Minh, HCMC' and excludes 'Ha Noi'
+    # Exact LIKE: 'Ho Chi Minh' matches 'Ho Chi Minh' ONLY (excludes 'HCMC', 'Ha Noi', 'Da Nang')
     hcm_matches = storage.query_knn_cosine(
+        query_vector=vec,
+        top_k=50,
+        locations=["Ho Chi Minh"],
+        platforms=["vietnamworks"],
+        level="Middle",
+        strict_filters=True,
+        status="RECRUITING",
+    )
+    hcm_ids = {r["id"] for r in hcm_matches}
+    assert "qa_p1_enum_hcm_ascii" in hcm_ids
+    assert "qa_p1_enum_hcm_synonym" not in hcm_ids
+    assert "qa_p1_enum_hn_ascii" not in hcm_ids
+    assert "qa_p1_enum_dn_junior" not in hcm_ids
+
+    # Searching accented 'Hồ Chí Minh' does NOT match synonym 'HCMC' or unaccented 'Ho Chi Minh'
+    hcm_accented_matches = storage.query_knn_cosine(
         query_vector=vec,
         top_k=50,
         locations=["Hồ Chí Minh"],
@@ -1286,14 +1325,30 @@ def test_live_enum_location_aliases_and_filter_options(live_storage):
         strict_filters=True,
         status="RECRUITING",
     )
-    hcm_ids = {r["id"] for r in hcm_matches}
-    assert "qa_p1_enum_hcm_ascii" in hcm_ids
-    assert "qa_p1_enum_hn_ascii" not in hcm_ids
+    hcm_accented_ids = {r["id"] for r in hcm_accented_matches}
+    assert "qa_p1_enum_hcm_synonym" not in hcm_accented_ids
+    assert "qa_p1_enum_hcm_ascii" not in hcm_accented_ids
 
-    # Live DB filter options endpoint helper returns counts including our seeded jobs
+    # Multi-choice levels (Middle + Senior) + multi-choice locations (Ho Chi Minh + Ha Noi) strictly returns BOTH and excludes Junior/Da Nang & HCMC
+    multi_matches = storage.query_knn_cosine(
+        query_vector=vec,
+        top_k=50,
+        locations=["Ho Chi Minh", "Ha Noi"],
+        platforms=["vietnamworks"],
+        level=["Middle", "Senior"],
+        strict_filters=True,
+        status="RECRUITING",
+    )
+    multi_ids = {r["id"] for r in multi_matches}
+    assert "qa_p1_enum_hcm_ascii" in multi_ids
+    assert "qa_p1_enum_hn_ascii" in multi_ids
+    assert "qa_p1_enum_hcm_synonym" not in multi_ids
+    assert "qa_p1_enum_dn_junior" not in multi_ids
+
+    # Live DB filter options endpoint helper returns exact LIKE counts including our seeded jobs
     opts = storage.get_filter_options(status="RECRUITING")
     assert opts["status_filter"] == "RECRUITING"
-    assert opts["statuses"]["RECRUITING"] >= 2
+    assert opts["statuses"]["RECRUITING"] >= 4
     loc_map = {item["value"]: item["count"] for item in opts["locations"]}
-    assert loc_map["Hồ Chí Minh"] >= 1
-    assert loc_map["Hà Nội"] >= 1
+    assert loc_map["Ho Chi Minh"] >= 1
+    assert loc_map["Ha Noi"] >= 1

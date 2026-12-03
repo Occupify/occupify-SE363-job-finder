@@ -8,7 +8,6 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 from crawler.models.freshness import parse_date_string
-from crawler.models.level_matcher import strip_accents
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +21,11 @@ VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
 
 CANONICAL_LOCATIONS: Tuple[str, ...] = (
     "Hồ Chí Minh",
+    "Ho Chi Minh",
     "Hà Nội",
+    "Ha Noi",
     "Đà Nẵng",
+    "Da Nang",
     "Remote",
     "Cần Thơ",
     "Hải Phòng",
@@ -31,44 +33,6 @@ CANONICAL_LOCATIONS: Tuple[str, ...] = (
     "Bắc Ninh",
     "Đồng Nai",
 )
-
-LOCATION_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "ho chi minh": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "hcmc": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "tp.hcm": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "tp hcm": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "sai gon": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "saigon": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
-    "ha noi": ("Hà Nội", "Ha Noi", "Hanoi"),
-    "hanoi": ("Hà Nội", "Ha Noi", "Hanoi"),
-    "da nang": ("Đà Nẵng", "Da Nang", "Danang"),
-    "danang": ("Đà Nẵng", "Da Nang", "Danang"),
-    "remote": ("Remote", "Work from home", "WFH", "Từ xa"),
-    "wfh": ("Remote", "Work from home", "WFH", "Từ xa"),
-    "work from home": ("Remote", "Work from home", "WFH", "Từ xa"),
-    "tu xa": ("Remote", "Work from home", "WFH", "Từ xa"),
-    "can tho": ("Cần Thơ", "Can Tho"),
-    "hai phong": ("Hải Phòng", "Hai Phong"),
-    "binh duong": ("Bình Dương", "Binh Duong"),
-    "bac ninh": ("Bắc Ninh", "Bac Ninh"),
-    "dong nai": ("Đồng Nai", "Dong Nai"),
-}
-
-
-def expand_location_patterns(location: str) -> List[str]:
-    """Expand a canonical/alias location into accented + unaccented DB match patterns."""
-    cleaned = (location or "").strip()
-    if not cleaned:
-        return []
-    key = strip_accents(cleaned).replace("đ", "d").strip()
-    aliases = LOCATION_ALIASES.get(key)
-    if not aliases:
-        return [cleaned]
-    expanded = [cleaned]
-    for alias in aliases:
-        if alias not in expanded:
-            expanded.append(alias)
-    return expanded
 
 
 def normalize_job_status(status: Optional[str]) -> str:
@@ -701,7 +665,7 @@ class PgVectorStorage:
         self,
         query_vector: List[float],
         top_k: int = 10,
-        level: Optional[str] = None,
+        level: Optional[Union[str, List[str]]] = None,
         locations: Optional[Union[str, List[str]]] = None,
         platforms: Optional[Union[str, List[str]]] = None,
         strict_filters: bool = False,
@@ -722,13 +686,26 @@ class PgVectorStorage:
             "top_k": top_k,
         }
 
-        # 1. Level filter (checks job_level or title keywords)
-        level_clean = level.strip() if (level and level.strip()) else ""
-        if level_clean:
-            params["level_pattern"] = f"%{level_clean}%"
-            where_clauses.append("(job_level ILIKE %(level_pattern)s OR title ILIKE %(level_pattern)s)")
+        # 1. Level filter (exact LIKE match on job_level only; no synonym or title expansion)
+        if isinstance(level, str) and level.strip():
+            level_list = [lv.strip() for lv in level.split(",") if lv.strip()]
+        elif isinstance(level, list):
+            level_list = [str(lv).strip() for lv in level if str(lv).strip()]
+        else:
+            level_list = []
 
-        # 2. Location filter
+        if len(level_list) == 1:
+            params["level_pattern"] = f"%{level_list[0]}%"
+            where_clauses.append("job_level LIKE %(level_pattern)s")
+        elif len(level_list) > 1:
+            level_conditions = []
+            for idx, lv in enumerate(level_list):
+                key = f"level_pattern_{idx}"
+                level_conditions.append(f"job_level LIKE %({key})s")
+                params[key] = f"%{lv}%"
+            where_clauses.append(f"({' OR '.join(level_conditions)})")
+
+        # 2. Location filter (exact LIKE match on locations; no synonym expansion)
         if isinstance(locations, str) and locations.strip():
             loc_list = [l.strip() for l in locations.split(",") if l.strip()]
         elif isinstance(locations, list):
@@ -737,19 +714,14 @@ class PgVectorStorage:
             loc_list = []
 
         if loc_list:
-            expanded_locs: List[str] = []
-            for loc in loc_list:
-                for variant in expand_location_patterns(loc):
-                    if variant not in expanded_locs:
-                        expanded_locs.append(variant)
             loc_conditions = []
-            for idx, loc in enumerate(expanded_locs):
+            for idx, loc in enumerate(loc_list):
                 key = f"loc_pattern_{idx}"
-                loc_conditions.append(f"locations ILIKE %({key})s")
+                loc_conditions.append(f"locations LIKE %({key})s")
                 params[key] = f"%{loc}%"
             where_clauses.append(f"({' OR '.join(loc_conditions)})")
 
-        # 3. Platform filter (matches jobs.source, e.g. itviec, topcv, vietnamworks)
+        # 3. Platform filter (exact LIKE match on jobs.source)
         if isinstance(platforms, str) and platforms.strip():
             plat_list = [p.strip() for p in platforms.split(",") if p.strip()]
         elif isinstance(platforms, list):
@@ -761,7 +733,7 @@ class PgVectorStorage:
             plat_conditions = []
             for idx, plat in enumerate(plat_list):
                 key = f"plat_pattern_{idx}"
-                plat_conditions.append(f"source ILIKE %({key})s")
+                plat_conditions.append(f"source LIKE %({key})s")
                 params[key] = f"%{plat}%"
             where_clauses.append(f"({' OR '.join(plat_conditions)})")
 
@@ -783,7 +755,7 @@ class PgVectorStorage:
                 columns = [desc[0] for desc in cur.description]
                 results = [dict(zip(columns, row)) for row in cur.fetchall()]
 
-            has_any_filter = bool(level_clean or loc_list or plat_list)
+            has_any_filter = bool(level_list or loc_list or plat_list)
             # Graceful fallback: preserve status filter so EXPIRED never leaks into RECRUITING (or vice versa)
             if not strict_filters and len(results) < top_k and has_any_filter:
                 existing_ids = {r["id"] for r in results}
@@ -863,15 +835,12 @@ class PgVectorStorage:
 
                 locations: List[Dict[str, Any]] = []
                 for canonical in CANONICAL_LOCATIONS:
-                    variants = expand_location_patterns(canonical)
-                    clauses = [f"locations ILIKE %(p_{i})s" for i in range(len(variants))]
-                    loc_params = {f"p_{i}": f"%{v}%" for i, v in enumerate(variants)}
                     combined_where = (
-                        f"{status_where} AND ({' OR '.join(clauses)})"
+                        f"{status_where} AND locations LIKE %(p)s"
                         if status_where
-                        else f"WHERE ({' OR '.join(clauses)})"
+                        else "WHERE locations LIKE %(p)s"
                     )
-                    cur.execute(f"SELECT COUNT(*) FROM jobs {combined_where};", loc_params)
+                    cur.execute(f"SELECT COUNT(*) FROM jobs {combined_where};", {"p": f"%{canonical}%"})
                     cnt = int(cur.fetchone()[0] or 0)
                     locations.append({"value": canonical, "count": cnt})
 

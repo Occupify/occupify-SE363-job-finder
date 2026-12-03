@@ -25,7 +25,6 @@ from services.embedder import JobEmbedder
 from services.storage.cv_storage import CVFileStorage, CVQuotaExceededError
 from services.storage.pgvector_storage import (
     PgVectorStorage,
-    LOCATION_ALIASES,
     normalize_job_status,
 )
 from services.cv_parser import (
@@ -36,7 +35,6 @@ from services.cv_parser import (
     UnsupportedCVFormatError,
     MAX_CV_SIZE_BYTES,
 )
-from crawler.models.level_matcher import strip_accents
 from crawler.models.role_matcher import RoleClassifier
 
 logger = logging.getLogger(__name__)
@@ -64,15 +62,24 @@ app = FastAPI(
 
 
 def _unwrap_nullable_enum_refs(node: Any) -> None:
-    """Flatten Pydantic v2 `anyOf: [$ref(Enum), null]` so Swagger UI renders native dropdown pickers."""
+    """Flatten Pydantic v2 nullable enum/array-of-enum `anyOf` so Swagger UI renders native multi-select dropdowns."""
     if isinstance(node, dict):
         any_of = node.get("anyOf")
         if isinstance(any_of, list) and len(any_of) == 2:
-            refs = [x for x in any_of if isinstance(x, dict) and "$ref" in x]
             nulls = [x for x in any_of if isinstance(x, dict) and x.get("type") == "null"]
-            if len(refs) == 1 and len(nulls) == 1:
-                node.pop("anyOf")
-                node["$ref"] = refs[0]["$ref"]
+            non_nulls = [x for x in any_of if isinstance(x, dict) and x.get("type") != "null"]
+            if len(nulls) == 1 and len(non_nulls) == 1:
+                candidate = non_nulls[0]
+                is_enum_ref = "$ref" in candidate
+                is_enum_array = (
+                    candidate.get("type") == "array"
+                    and isinstance(candidate.get("items"), dict)
+                    and "$ref" in candidate["items"]
+                )
+                if is_enum_ref or is_enum_array:
+                    node.pop("anyOf")
+                    for k, v in candidate.items():
+                        node[k] = v
         for val in list(node.values()):
             _unwrap_nullable_enum_refs(val)
     elif isinstance(node, list):
@@ -279,8 +286,11 @@ class JobPlatformFilter(str, Enum):
 
 class JobLocationFilter(str, Enum):
     HO_CHI_MINH = "Hồ Chí Minh"
+    HO_CHI_MINH_ASCII = "Ho Chi Minh"
     HA_NOI = "Hà Nội"
+    HA_NOI_ASCII = "Ha Noi"
     DA_NANG = "Đà Nẵng"
+    DA_NANG_ASCII = "Da Nang"
     REMOTE = "Remote"
     CAN_THO = "Cần Thơ"
     HAI_PHONG = "Hải Phòng"
@@ -288,27 +298,37 @@ class JobLocationFilter(str, Enum):
     BAC_NINH = "Bắc Ninh"
     DONG_NAI = "Đồng Nai"
 
-    @classmethod
-    def _missing_(cls, value: object):
-        if isinstance(value, str):
-            key = strip_accents(value).replace("đ", "d").strip()
-            if not key:
-                return None
-            aliases = LOCATION_ALIASES.get(key)
-            if aliases:
-                canonical = aliases[0]
-                for member in cls:
-                    if member.value == canonical:
-                        return member
-            for member in cls:
-                if strip_accents(member.value).replace("đ", "d") == key:
-                    return member
+
+def _coerce_enum_list(value: Any) -> Any:
+    """Accept repeated form/query fields, comma-separated strings, or empty strings cleanly as Optional[List]."""
+    if value is None:
         return None
+    if isinstance(value, Enum):
+        return [value]
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.split(",") if p.strip()]
+        return parts or None
+    if isinstance(value, (list, tuple)):
+        flattened: List[Any] = []
+        for item in value:
+            if item is None:
+                continue
+            if isinstance(item, Enum):
+                flattened.append(item)
+            elif isinstance(item, str):
+                for part in item.split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        flattened.append(cleaned)
+            else:
+                flattened.append(item)
+        return flattened or None
+    return value
 
 
-OptionalLocationParam = Annotated[Optional[JobLocationFilter], BeforeValidator(_empty_to_none)]
-OptionalLevelParam = Annotated[Optional[JobLevelFilter], BeforeValidator(_empty_to_none)]
-OptionalPlatformParam = Annotated[Optional[JobPlatformFilter], BeforeValidator(_empty_to_none)]
+OptionalLocationListParam = Annotated[Optional[List[JobLocationFilter]], BeforeValidator(_coerce_enum_list)]
+OptionalLevelListParam = Annotated[Optional[List[JobLevelFilter]], BeforeValidator(_coerce_enum_list)]
+OptionalPlatformListParam = Annotated[Optional[List[JobPlatformFilter]], BeforeValidator(_coerce_enum_list)]
 
 
 class FilterOptionCount(BaseModel):
@@ -328,11 +348,12 @@ class JobSearchRequest(BaseModel):
     user_id: Optional[str] = Field("guest", description="Candidate identifier")
     keyword: Optional[str] = Field(None, description="Keyword or free-text search query")
     query: Optional[str] = Field(None, description="Alias for keyword search query")
-    location: Optional[JobLocationFilter] = Field(None, description="Target location filter")
-    locations: Optional[List[JobLocationFilter]] = Field(default_factory=list, description="Target locations list")
-    level: Optional[JobLevelFilter] = Field(None, description="Target job level")
-    platform: Optional[JobPlatformFilter] = Field(None, description="Target recruitment platform")
-    platforms: Optional[List[JobPlatformFilter]] = Field(default_factory=list, description="Target platforms list")
+    location: Optional[JobLocationFilter] = Field(None, description="Target location filter (single)")
+    locations: Optional[List[JobLocationFilter]] = Field(default_factory=list, description="Select one or more target locations")
+    level: Optional[JobLevelFilter] = Field(None, description="Target job level (single)")
+    levels: Optional[List[JobLevelFilter]] = Field(default_factory=list, description="Select one or more target job levels")
+    platform: Optional[JobPlatformFilter] = Field(None, description="Target recruitment platform (single)")
+    platforms: Optional[List[JobPlatformFilter]] = Field(default_factory=list, description="Select one or more recruitment platforms")
     status: JobStatusFilter = Field(JobStatusFilter.RECRUITING, description="Job recruitment status filter")
     # Optional semantic/reranker context fields (never used as SQL filters)
     role: Optional[str] = Field(None, description="Optional semantic query hint")
@@ -348,6 +369,12 @@ class JobSearchRequest(BaseModel):
     @classmethod
     def _empty_optional_enum_to_none(cls, value: Any) -> Any:
         return _empty_to_none(value)
+
+    @field_validator("locations", "levels", "platforms", mode="before")
+    @classmethod
+    def _coerce_list_fields(cls, value: Any) -> Any:
+        coerced = _coerce_enum_list(value)
+        return [] if coerced is None else coerced
 
     @field_validator("status", mode="before")
     @classmethod
@@ -387,6 +414,7 @@ class JobSearchResponse(BaseModel):
     status_filter: str = "RECRUITING"
     target_role: Optional[str] = None
     target_level: Optional[str] = None
+    target_levels: List[str] = []
     target_locations: List[str] = []
     target_platforms: List[str] = []
     ranking_model: str = "cosine_similarity"
@@ -403,6 +431,7 @@ class CVJobSearchResponse(BaseModel):
     extracted_profile: ParsedCVProfile
     target_role: Optional[str] = None
     target_level: Optional[str] = None
+    target_levels: List[str] = []
     target_locations: List[str] = []
     target_platforms: List[str] = []
     metric: str = "cosine_similarity"
@@ -669,7 +698,11 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
         raise HTTPException(status_code=503, detail="Search services not initialized")
 
     normalized_status = _validate_status_or_422(req.status.value if isinstance(req.status, Enum) else req.status)
-    level_val = req.level.value if isinstance(req.level, Enum) else req.level
+    target_levels = _merge_locations(req.level, req.levels)
+    level_param: Optional[Any] = (
+        target_levels[0] if len(target_levels) == 1 else (target_levels if target_levels else None)
+    )
+    level_display = ", ".join(target_levels) if target_levels else None
     kw = (req.keyword or req.query or "").strip()
     query_parts = []
     if kw:
@@ -691,7 +724,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     candidates = _query_storage_safe(
         query_vector=query_vector,
         top_k=retrieve_k,
-        level=level_val,
+        level=level_param,
         locations=target_locs if target_locs else None,
         platforms=target_platforms if target_platforms else None,
         strict_filters=req.strict_filters,
@@ -703,7 +736,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     if req.use_reranker:
         candidate_profile = {
             "role": req.role,
-            "level": level_val,
+            "level": target_levels[0] if target_levels else None,
             "skills": req.skills,
             "experience_years": req.experience_years,
             "expected_salary": req.expected_salary,
@@ -726,7 +759,8 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
         query_text=query_text,
         status_filter=normalized_status,
         target_role=target_role_display,
-        target_level=level_val,
+        target_level=level_display,
+        target_levels=target_levels,
         target_locations=target_locs,
         target_platforms=target_platforms,
         ranking_model=ranking_model,
@@ -762,9 +796,9 @@ def _process_cv_search_sync(
     filename: str,
     content_type: Optional[str],
     user_id: str,
-    location: Optional[str],
-    level: Optional[str],
-    platform: Optional[str],
+    locations: Optional[List[str]],
+    levels: Optional[List[str]],
+    platforms: Optional[List[str]],
     top_k: int,
     strict_filters: bool,
     status: str = "RECRUITING",
@@ -842,9 +876,15 @@ def _process_cv_search_sync(
         persisted_cv_id = None
 
     effective_role = profile.inferred_role
-    effective_level = level.strip() if (level and level.strip()) else profile.inferred_level
-    effective_locations = _merge_locations(location, None if location else profile.locations)
-    target_platforms = [p.strip() for p in platform.split(",") if p.strip()] if platform else []
+    explicit_levels = _merge_locations(None, levels)
+    effective_levels = explicit_levels if explicit_levels else ([profile.inferred_level] if profile.inferred_level else [])
+    effective_level_param: Optional[Any] = (
+        effective_levels[0] if len(effective_levels) == 1 else (effective_levels if effective_levels else None)
+    )
+    effective_level_display = ", ".join(effective_levels) if effective_levels else None
+    explicit_locations = _merge_locations(None, locations)
+    effective_locations = explicit_locations if explicit_locations else _merge_locations(None, profile.locations)
+    target_platforms = _merge_locations(None, platforms)
 
     query_parts = []
     if effective_role:
@@ -860,7 +900,7 @@ def _process_cv_search_sync(
     candidates = _query_storage_safe(
         query_vector=query_vector,
         top_k=pool_size,
-        level=effective_level,
+        level=effective_level_param,
         locations=effective_locations if effective_locations else None,
         platforms=target_platforms if target_platforms else None,
         strict_filters=strict_filters,
@@ -869,7 +909,7 @@ def _process_cv_search_sync(
 
     candidate_dict = {
         "role": effective_role,
-        "level": effective_level,
+        "level": effective_levels[0] if effective_levels else None,
         "skills": profile.skills,
         "experience_years": profile.experience_years,
         "expected_salary": None,
@@ -886,7 +926,8 @@ def _process_cv_search_sync(
         ranking_model=ranking_model,
         extracted_profile=profile,
         target_role=effective_role,
-        target_level=effective_level,
+        target_level=effective_level_display,
+        target_levels=effective_levels,
         target_locations=effective_locations,
         target_platforms=target_platforms,
         jobs=items,
@@ -916,9 +957,9 @@ async def cv_upload_and_search(
     request: Request,
     file: UploadFile = File(..., description="Candidate CV file (.pdf, .docx, .txt, max 5 MB)"),
     user_id: str = Form("guest"),
-    location: OptionalLocationParam = Form(None, description="Select target location"),
-    level: OptionalLevelParam = Form(None, description="Select target job level"),
-    platform: OptionalPlatformParam = Form(None, description="Select recruitment platform"),
+    location: Annotated[OptionalLocationListParam, Form(description="Select one or more target locations")] = None,
+    level: Annotated[OptionalLevelListParam, Form(description="Select one or more target job levels")] = None,
+    platform: Annotated[OptionalPlatformListParam, Form(description="Select one or more recruitment platforms")] = None,
     status: JobStatusFilter = Form(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     top_k: int = Form(10, ge=1, le=100),
     strict_filters: bool = Form(False),
@@ -941,9 +982,9 @@ async def cv_upload_and_search(
         file.filename or "cv.txt",
         file.content_type,
         effective_user_id,
-        location.value if location else None,
-        level.value if level else None,
-        platform.value if platform else None,
+        [x.value for x in location] if location else None,
+        [x.value for x in level] if level else None,
+        [x.value for x in platform] if platform else None,
         top_k,
         strict_filters,
         normalized_status,
@@ -1040,25 +1081,28 @@ def search_jobs_get(
     request: Request,
     q: Optional[str] = Query(None, description="Keyword query"),
     keyword: Optional[str] = Query(None, description="Keyword alias"),
-    location: OptionalLocationParam = Query(None, description="Select target location"),
-    level: OptionalLevelParam = Query(None, description="Select target job level"),
-    platform: OptionalPlatformParam = Query(None, description="Select recruitment platform"),
-    platforms: Optional[List[JobPlatformFilter]] = Query(None, description="Select one or more recruitment platforms"),
+    location: Annotated[OptionalLocationListParam, Query(description="Select one or more target locations")] = None,
+    level: Annotated[OptionalLevelListParam, Query(description="Select one or more target job levels")] = None,
+    platform: Annotated[OptionalPlatformListParam, Query(description="Select one or more recruitment platforms")] = None,
+    platforms: Annotated[OptionalPlatformListParam, Query(include_in_schema=False)] = None,
     status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     strict_filters: bool = Query(False, description="Disable unfiltered KNN backfill"),
     use_reranker: bool = Query(False, description="Apply Stage-2 XGBRanker"),
     top_k: int = Query(10, ge=1, le=100, description="Max jobs to return"),
     user_id: str = Query("guest", description="Candidate identifier"),
 ):
-    """GET keyword search filtered by status, location, level, and platform."""
+    """GET keyword search filtered by status, location, level, and platform (multi-choice supported)."""
     effective_user_id = _resolve_and_track_gateway_user(request, user_id)
+    merged_platforms: List[JobPlatformFilter] = []
+    for p in (platform or []) + (platforms or []):
+        if p not in merged_platforms:
+            merged_platforms.append(p)
     req = JobSearchRequest(
         user_id=effective_user_id,
         keyword=keyword or q,
-        location=location,
-        level=level,
-        platform=platform,
-        platforms=platforms or [],
+        locations=location or [],
+        levels=level or [],
+        platforms=merged_platforms,
         status=status,
         strict_filters=strict_filters,
         use_reranker=use_reranker,
