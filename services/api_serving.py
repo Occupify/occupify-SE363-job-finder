@@ -8,21 +8,26 @@ Exposes job search & CV storage endpoints strictly under /api/jobs/**:
 """
 
 from datetime import datetime
+from enum import Enum
 import logging
 from pathlib import Path
 import re
-from typing import List, Dict, Any, Literal, Optional
+from typing import Annotated, List, Dict, Any, Literal, Optional
 from urllib.parse import quote
 
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 
 from services.embedder import JobEmbedder
 from services.storage.cv_storage import CVFileStorage, CVQuotaExceededError
-from services.storage.pgvector_storage import PgVectorStorage, normalize_job_status
+from services.storage.pgvector_storage import (
+    PgVectorStorage,
+    LOCATION_ALIASES,
+    normalize_job_status,
+)
 from services.cv_parser import (
     CVParser,
     CVTooLargeError,
@@ -31,6 +36,7 @@ from services.cv_parser import (
     UnsupportedCVFormatError,
     MAX_CV_SIZE_BYTES,
 )
+from crawler.models.level_matcher import strip_accents
 from crawler.models.role_matcher import RoleClassifier
 
 logger = logging.getLogger(__name__)
@@ -55,6 +61,38 @@ app = FastAPI(
     redoc_url="/api/jobs/redoc",
     openapi_url="/api/jobs/openapi.json",
 )
+
+
+def _unwrap_nullable_enum_refs(node: Any) -> None:
+    """Flatten Pydantic v2 `anyOf: [$ref(Enum), null]` so Swagger UI renders native dropdown pickers."""
+    if isinstance(node, dict):
+        any_of = node.get("anyOf")
+        if isinstance(any_of, list) and len(any_of) == 2:
+            refs = [x for x in any_of if isinstance(x, dict) and "$ref" in x]
+            nulls = [x for x in any_of if isinstance(x, dict) and x.get("type") == "null"]
+            if len(refs) == 1 and len(nulls) == 1:
+                node.pop("anyOf")
+                node["$ref"] = refs[0]["$ref"]
+        for val in list(node.values()):
+            _unwrap_nullable_enum_refs(val)
+    elif isinstance(node, list):
+        for item in node:
+            _unwrap_nullable_enum_refs(item)
+
+
+_default_openapi = app.openapi
+
+
+def _custom_openapi() -> Dict[str, Any]:
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = _default_openapi()
+    _unwrap_nullable_enum_refs(schema)
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _custom_openapi
 
 
 @app.get("/docs", include_in_schema=False)
@@ -174,16 +212,128 @@ def _build_content_disposition(filename: Optional[str]) -> str:
     return f'attachment; filename="{ascii_safe}"; filename*=UTF-8\'\'{encoded}'
 
 
+def _empty_to_none(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+class JobStatusFilter(str, Enum):
+    RECRUITING = "RECRUITING"
+    EXPIRED = "EXPIRED"
+    ALL = "ALL"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, str):
+            norm = value.strip().upper()
+            if not norm:
+                return cls.RECRUITING
+            for member in cls:
+                if member.value == norm:
+                    return member
+        return None
+
+
+class JobLevelFilter(str, Enum):
+    ENTRY = "Entry"
+    FRESHER = "Fresher"
+    JUNIOR = "Junior"
+    MIDDLE = "Middle"
+    SENIOR = "Senior"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, str):
+            norm = value.strip().lower()
+            for member in cls:
+                if member.value.lower() == norm:
+                    return member
+        return None
+
+
+class JobPlatformFilter(str, Enum):
+    VIETNAMWORKS = "vietnamworks"
+    ITVIEC = "itviec"
+    TOPCV = "topcv"
+    TOPDEV = "topdev"
+    CAREERLINK = "careerlink"
+    TIMVIEC365 = "timviec365"
+    INDEED = "indeed"
+    GLINTS = "glints"
+    CAREERVIET = "careerviet"
+    JOBSGO = "jobsgo"
+    VIECLAM24H = "vieclam24h"
+    JOB123 = "123job"
+    YBOX = "ybox"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, str):
+            norm = value.strip().lower()
+            for member in cls:
+                if member.value == norm:
+                    return member
+        return None
+
+
+class JobLocationFilter(str, Enum):
+    HO_CHI_MINH = "Hồ Chí Minh"
+    HA_NOI = "Hà Nội"
+    DA_NANG = "Đà Nẵng"
+    REMOTE = "Remote"
+    CAN_THO = "Cần Thơ"
+    HAI_PHONG = "Hải Phòng"
+    BINH_DUONG = "Bình Dương"
+    BAC_NINH = "Bắc Ninh"
+    DONG_NAI = "Đồng Nai"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, str):
+            key = strip_accents(value).replace("đ", "d").strip()
+            if not key:
+                return None
+            aliases = LOCATION_ALIASES.get(key)
+            if aliases:
+                canonical = aliases[0]
+                for member in cls:
+                    if member.value == canonical:
+                        return member
+            for member in cls:
+                if strip_accents(member.value).replace("đ", "d") == key:
+                    return member
+        return None
+
+
+OptionalLocationParam = Annotated[Optional[JobLocationFilter], BeforeValidator(_empty_to_none)]
+OptionalLevelParam = Annotated[Optional[JobLevelFilter], BeforeValidator(_empty_to_none)]
+OptionalPlatformParam = Annotated[Optional[JobPlatformFilter], BeforeValidator(_empty_to_none)]
+
+
+class FilterOptionCount(BaseModel):
+    value: str
+    count: int
+
+
+class JobFilterOptionsResponse(BaseModel):
+    status_filter: str
+    statuses: Dict[str, int]
+    platforms: List[FilterOptionCount]
+    levels: List[FilterOptionCount]
+    locations: List[FilterOptionCount]
+
+
 class JobSearchRequest(BaseModel):
     user_id: Optional[str] = Field("guest", description="Candidate identifier")
     keyword: Optional[str] = Field(None, description="Keyword or free-text search query")
     query: Optional[str] = Field(None, description="Alias for keyword search query")
-    location: Optional[str] = Field(None, description="Target location filter (e.g. 'Hồ Chí Minh', 'Hà Nội', 'Đà Nẵng', 'Remote')")
-    locations: Optional[List[str]] = Field(default_factory=list, description="Target locations list")
-    level: Optional[str] = Field(None, description="Target job level (e.g. 'Senior', 'Junior', 'Middle', 'Fresher', 'Entry')")
-    platform: Optional[str] = Field(None, description="Target recruitment platform (e.g. 'itviec', 'topcv', 'vietnamworks')")
-    platforms: Optional[List[str]] = Field(default_factory=list, description="Target platforms list")
-    status: str = Field("RECRUITING", description="Job recruitment status filter: RECRUITING, EXPIRED, or ALL")
+    location: Optional[JobLocationFilter] = Field(None, description="Target location filter")
+    locations: Optional[List[JobLocationFilter]] = Field(default_factory=list, description="Target locations list")
+    level: Optional[JobLevelFilter] = Field(None, description="Target job level")
+    platform: Optional[JobPlatformFilter] = Field(None, description="Target recruitment platform")
+    platforms: Optional[List[JobPlatformFilter]] = Field(default_factory=list, description="Target platforms list")
+    status: JobStatusFilter = Field(JobStatusFilter.RECRUITING, description="Job recruitment status filter")
     # Optional semantic/reranker context fields (never used as SQL filters)
     role: Optional[str] = Field(None, description="Optional semantic query hint")
     skills: List[str] = Field(default_factory=list, description="Optional candidate skills for semantic query / reranker")
@@ -194,10 +344,15 @@ class JobSearchRequest(BaseModel):
     use_reranker: bool = Field(False, description="If true, apply Stage-2 XGBRanker re-ranking")
     top_k: int = Field(10, ge=1, le=100, description="Max jobs to return")
 
+    @field_validator("location", "level", "platform", mode="before")
+    @classmethod
+    def _empty_optional_enum_to_none(cls, value: Any) -> Any:
+        return _empty_to_none(value)
+
     @field_validator("status", mode="before")
     @classmethod
     def _validate_status(cls, value: Any) -> str:
-        return normalize_job_status(value)
+        return normalize_job_status(value.value if isinstance(value, Enum) else value)
 
 
 class JobMatchItem(BaseModel):
@@ -383,14 +538,19 @@ def compute_rule_score(job: Dict[str, Any], req: JobSearchRequest) -> float:
     return round((skills_sc * 0.285) + (exp_sc * 0.43) + (role_sc * 0.285), 4)
 
 
-def _merge_locations(location: Optional[str], locations: Optional[List[str]] = None) -> List[str]:
+def _merge_locations(location: Optional[Any], locations: Optional[List[Any]] = None) -> List[str]:
     merged: List[str] = []
-    if location and location.strip():
-        merged.append(location.strip())
+    if location is not None:
+        val = location.value if isinstance(location, Enum) else str(location)
+        if val.strip():
+            merged.append(val.strip())
     if locations:
         for loc in locations:
-            if loc and loc.strip() and loc.strip() not in merged:
-                merged.append(loc.strip())
+            if loc is None:
+                continue
+            val = loc.value if isinstance(loc, Enum) else str(loc)
+            if val.strip() and val.strip() not in merged:
+                merged.append(val.strip())
     return merged
 
 
@@ -508,7 +668,8 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     if not embedder or not storage:
         raise HTTPException(status_code=503, detail="Search services not initialized")
 
-    normalized_status = _validate_status_or_422(req.status)
+    normalized_status = _validate_status_or_422(req.status.value if isinstance(req.status, Enum) else req.status)
+    level_val = req.level.value if isinstance(req.level, Enum) else req.level
     kw = (req.keyword or req.query or "").strip()
     query_parts = []
     if kw:
@@ -530,7 +691,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     candidates = _query_storage_safe(
         query_vector=query_vector,
         top_k=retrieve_k,
-        level=req.level,
+        level=level_val,
         locations=target_locs if target_locs else None,
         platforms=target_platforms if target_platforms else None,
         strict_filters=req.strict_filters,
@@ -542,7 +703,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     if req.use_reranker:
         candidate_profile = {
             "role": req.role,
-            "level": req.level,
+            "level": level_val,
             "skills": req.skills,
             "experience_years": req.experience_years,
             "expected_salary": req.expected_salary,
@@ -565,7 +726,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
         query_text=query_text,
         status_filter=normalized_status,
         target_role=target_role_display,
-        target_level=req.level,
+        target_level=level_val,
         target_locations=target_locs,
         target_platforms=target_platforms,
         ranking_model=ranking_model,
@@ -732,15 +893,33 @@ def _process_cv_search_sync(
     )
 
 
+@app.get("/api/jobs/filters", response_model=JobFilterOptionsResponse)
+def get_job_filter_options(
+    status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Filter counts by job recruitment status"),
+):
+    """Query PostgreSQL for live available filter options and job counts."""
+    if not storage:
+        raise HTTPException(status_code=503, detail="Search services not initialized")
+    try:
+        data = storage.get_filter_options(status=status.value)
+    except psycopg.Error as exc:
+        logger.error("PostgreSQL error fetching filter options: %s", exc)
+        raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+    except Exception as exc:
+        logger.error("Unexpected error fetching filter options: %s", exc)
+        raise HTTPException(status_code=503, detail="Filter metadata error")
+    return JobFilterOptionsResponse(**data)
+
+
 @app.post("/api/jobs/cv-search", response_model=CVJobSearchResponse)
 async def cv_upload_and_search(
     request: Request,
     file: UploadFile = File(..., description="Candidate CV file (.pdf, .docx, .txt, max 5 MB)"),
     user_id: str = Form("guest"),
-    location: Optional[str] = Form(None, description="Location filter (e.g. Hồ Chí Minh, Hà Nội)"),
-    level: Optional[str] = Form(None, description="Level filter (e.g. Senior, Middle, Junior)"),
-    platform: Optional[str] = Form(None, description="Platform filter (e.g. itviec, topcv, vietnamworks)"),
-    status: str = Form("RECRUITING", description="Job recruitment status filter: RECRUITING, EXPIRED, or ALL"),
+    location: OptionalLocationParam = Form(None, description="Select target location"),
+    level: OptionalLevelParam = Form(None, description="Select target job level"),
+    platform: OptionalPlatformParam = Form(None, description="Select recruitment platform"),
+    status: JobStatusFilter = Form(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     top_k: int = Form(10, ge=1, le=100),
     strict_filters: bool = Form(False),
 ):
@@ -748,7 +927,7 @@ async def cv_upload_and_search(
     if not embedder or not storage:
         raise HTTPException(status_code=503, detail="Search services not initialized")
 
-    normalized_status = _validate_status_or_422(status)
+    normalized_status = status.value
 
     raw_bytes = await file.read(MAX_CV_SIZE_BYTES + 1)
     if len(raw_bytes) > MAX_CV_SIZE_BYTES:
@@ -762,9 +941,9 @@ async def cv_upload_and_search(
         file.filename or "cv.txt",
         file.content_type,
         effective_user_id,
-        location,
-        level,
-        platform,
+        location.value if location else None,
+        level.value if level else None,
+        platform.value if platform else None,
         top_k,
         strict_filters,
         normalized_status,
@@ -861,26 +1040,26 @@ def search_jobs_get(
     request: Request,
     q: Optional[str] = Query(None, description="Keyword query"),
     keyword: Optional[str] = Query(None, description="Keyword alias"),
-    location: Optional[str] = Query(None, description="Location filter"),
-    level: Optional[str] = Query(None, description="Job level filter"),
-    platform: Optional[str] = Query(None, description="Platform filter (comma-separated allowed, e.g. itviec,topcv)"),
-    status: str = Query("RECRUITING", description="Job recruitment status filter: RECRUITING, EXPIRED, or ALL"),
+    location: OptionalLocationParam = Query(None, description="Select target location"),
+    level: OptionalLevelParam = Query(None, description="Select target job level"),
+    platform: OptionalPlatformParam = Query(None, description="Select recruitment platform"),
+    platforms: Optional[List[JobPlatformFilter]] = Query(None, description="Select one or more recruitment platforms"),
+    status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     strict_filters: bool = Query(False, description="Disable unfiltered KNN backfill"),
     use_reranker: bool = Query(False, description="Apply Stage-2 XGBRanker"),
     top_k: int = Query(10, ge=1, le=100, description="Max jobs to return"),
     user_id: str = Query("guest", description="Candidate identifier"),
 ):
     """GET keyword search filtered by status, location, level, and platform."""
-    normalized_status = _validate_status_or_422(status)
     effective_user_id = _resolve_and_track_gateway_user(request, user_id)
-    parsed_platforms = [p.strip() for p in platform.split(",") if p.strip()] if platform else []
     req = JobSearchRequest(
         user_id=effective_user_id,
         keyword=keyword or q,
         location=location,
         level=level,
-        platforms=parsed_platforms,
-        status=normalized_status,
+        platform=platform,
+        platforms=platforms or [],
+        status=status,
         strict_filters=strict_filters,
         use_reranker=use_reranker,
         top_k=top_k,

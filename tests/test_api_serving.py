@@ -311,7 +311,7 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
             "user_id": "cand-1",
             "location": "Hồ Chí Minh",
             "level": "Senior",
-            "platform": "itviec,topcv",
+            "platform": "itviec",
             "top_k": "2",
             "strict_filters": "true",
         },
@@ -323,12 +323,12 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
     assert body["cv_id"] is not None
     assert "Python" in body["extracted_profile"]["skills"]
     assert body["extracted_profile"]["experience_years"] == 4.0
-    assert body["target_platforms"] == ["itviec", "topcv"]
+    assert body["target_platforms"] == ["itviec"]
     assert body["total_matches"] == 2
     assert body["jobs"][0]["rank_score"] is not None
     assert body["jobs"][0]["platform"] in ("itviec", "topdev")
     assert fake_storage.last_kwargs["strict_filters"] is True
-    assert fake_storage.last_kwargs["platforms"] == ["itviec", "topcv"]
+    assert fake_storage.last_kwargs["platforms"] == ["itviec"]
     assert fake_storage.last_kwargs["level"] == "Senior"
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh"]
     assert fake_storage.last_kwargs["status"] == "RECRUITING"
@@ -388,17 +388,18 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     monkeypatch.setattr(api_mod, "ranker", _FakeRanker())
     client = TestClient(app)
 
-    # GET /api/jobs/search strictly filters on location, level, and platform
+    # GET /api/jobs/search strictly filters on location, level, and platform enums
     resp_get = client.get(
         "/api/jobs/search",
-        params={
-            "q": "Python Backend",
-            "location": "Hồ Chí Minh",
-            "level": "Senior",
-            "platform": "itviec,vietnamworks",
-            "strict_filters": "true",
-            "top_k": 5,
-        },
+        params=[
+            ("q", "Python Backend"),
+            ("location", "Hồ Chí Minh"),
+            ("level", "Senior"),
+            ("platforms", "itviec"),
+            ("platforms", "vietnamworks"),
+            ("strict_filters", "true"),
+            ("top_k", "5"),
+        ],
     )
     assert resp_get.status_code == 200
     data_get = resp_get.json()
@@ -411,12 +412,19 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     assert fake_storage.last_kwargs["platforms"] == ["itviec", "vietnamworks"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
-    # POST /api/jobs/search with platform, use_reranker=True, and SQLi payload safety
+    # Invalid SQLi string in location enum is rejected at API boundary with 422
+    resp_sqli_loc = client.post(
+        "/api/jobs/search",
+        json={"keyword": "Python", "location": "' OR 1=1 --", "platform": "topcv"},
+    )
+    assert resp_sqli_loc.status_code == 422
+
+    # POST /api/jobs/search with platform, use_reranker=True, and SQLi keyword safety
     resp_post = client.post(
         "/api/jobs/search",
         json={
             "keyword": "Python'; DROP TABLE jobs; --",
-            "location": "' OR 1=1 --",
+            "location": "Ho Chi Minh",
             "platform": "topcv",
             "use_reranker": True,
             "top_k": 2,
@@ -425,6 +433,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     assert resp_post.status_code == 200
     data_post = resp_post.json()
     assert data_post["ranking_model"] == "xgb_ranker"
+    assert data_post["target_locations"] == ["Hồ Chí Minh"]
     assert data_post["target_platforms"] == ["topcv"]
     assert data_post["total_matches"] == 2
 
@@ -1057,3 +1066,65 @@ def test_job_match_item_includes_url_across_search_and_cv_search(monkeypatch, tm
     )
     assert r_cv.status_code == 200
     assert r_cv.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+
+
+def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypatch, tmp_path):
+    """Verify Swagger OpenAPI exposes pure $ref enums (no anyOf wrapper) and empty strings map cleanly."""
+    app.openapi_schema = None
+    schema = app.openapi()
+    comps = schema["components"]["schemas"]
+
+    # All 4 filter enums exist in OpenAPI components
+    for enum_name in ("JobLocationFilter", "JobLevelFilter", "JobPlatformFilter", "JobStatusFilter"):
+        assert enum_name in comps
+        assert "enum" in comps[enum_name]
+
+    # /api/jobs/cv-search form fields use direct $ref (native Swagger UI dropdowns, not anyOf text boxes)
+    cv_ref = schema["paths"]["/api/jobs/cv-search"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    cv_props = comps[cv_ref.split("/")[-1]]["properties"]
+    assert cv_props["location"]["$ref"] == "#/components/schemas/JobLocationFilter"
+    assert cv_props["level"]["$ref"] == "#/components/schemas/JobLevelFilter"
+    assert cv_props["platform"]["$ref"] == "#/components/schemas/JobPlatformFilter"
+    assert cv_props["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
+    assert "anyOf" not in cv_props["location"]
+
+    # GET /api/jobs/search query params also expose direct enum $refs
+    get_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/search"]["get"]["parameters"]}
+    assert get_params["location"]["$ref"] == "#/components/schemas/JobLocationFilter"
+    assert get_params["level"]["$ref"] == "#/components/schemas/JobLevelFilter"
+    assert get_params["platform"]["$ref"] == "#/components/schemas/JobPlatformFilter"
+    assert get_params["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
+
+    # Empty strings in multipart form (Swagger "Send empty value") map cleanly to None
+    fake_storage = _FakeStorage(_sample_candidates())
+    fake_storage.get_filter_options = lambda status="RECRUITING": {
+        "status_filter": status,
+        "statuses": {"RECRUITING": 2, "EXPIRED": 1, "ALL": 3},
+        "platforms": [{"value": "vietnamworks", "count": 2}],
+        "levels": [{"value": "Senior", "count": 1}],
+        "locations": [{"value": "Hồ Chí Minh", "count": 1}],
+    }
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+
+    client = TestClient(app)
+    r_empty = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume.txt", b"Senior Python FastAPI Developer 4 years", "text/plain")},
+        data={"location": "", "level": "", "platform": "", "status": "RECRUITING"},
+    )
+    assert r_empty.status_code == 200
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    # Invalid enum values return 422
+    r_bad = client.get("/api/jobs/search", params={"q": "Python", "platform": "unknown_site"})
+    assert r_bad.status_code == 422
+
+    # GET /api/jobs/filters returns live DB counts
+    r_filters = client.get("/api/jobs/filters", params={"status": "RECRUITING"})
+    assert r_filters.status_code == 200
+    f_body = r_filters.json()
+    assert f_body["statuses"]["RECRUITING"] == 2
+    assert f_body["platforms"][0]["value"] == "vietnamworks"

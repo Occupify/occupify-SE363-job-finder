@@ -1252,3 +1252,48 @@ def test_stage6_live_job_renewal_and_cv_dedup_quota(live_storage, monkeypatch, t
     assert r3.json()["cv_id"] is None
     assert storage.count_user_cvs("qa_p1_dedup_usr") == 1
     assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+
+
+def test_live_enum_location_aliases_and_filter_options(live_storage):
+    """Verify canonical Enum location filter ('Hồ Chí Minh') matches unaccented DB rows ('Ho Chi Minh', 'HCMC')."""
+    storage, _ = live_storage
+    vec = _make_unit_vector(axis=17)
+    hcm_unaccented = _make_job_dict(
+        "qa_p1_enum_hcm_ascii",
+        source="vietnamworks",
+        title="Backend Python Engineer HCM",
+        locations="Ho Chi Minh, HCMC",
+        is_closed=0,
+    )
+    hcm_unaccented["job_level"] = "Middle"
+    hn_unaccented = _make_job_dict(
+        "qa_p1_enum_hn_ascii",
+        source="vietnamworks",
+        title="Backend Python Engineer HN",
+        locations="Ha Noi",
+        is_closed=0,
+    )
+    hn_unaccented["job_level"] = "Senior"
+    storage.save_batch([(hcm_unaccented, vec, "hcm"), (hn_unaccented, vec, "hn")])
+
+    # Searching canonical 'Hồ Chí Minh' strictly matches 'Ho Chi Minh, HCMC' and excludes 'Ha Noi'
+    hcm_matches = storage.query_knn_cosine(
+        query_vector=vec,
+        top_k=50,
+        locations=["Hồ Chí Minh"],
+        platforms=["vietnamworks"],
+        level="Middle",
+        strict_filters=True,
+        status="RECRUITING",
+    )
+    hcm_ids = {r["id"] for r in hcm_matches}
+    assert "qa_p1_enum_hcm_ascii" in hcm_ids
+    assert "qa_p1_enum_hn_ascii" not in hcm_ids
+
+    # Live DB filter options endpoint helper returns counts including our seeded jobs
+    opts = storage.get_filter_options(status="RECRUITING")
+    assert opts["status_filter"] == "RECRUITING"
+    assert opts["statuses"]["RECRUITING"] >= 2
+    loc_map = {item["value"]: item["count"] for item in opts["locations"]}
+    assert loc_map["Hồ Chí Minh"] >= 1
+    assert loc_map["Hà Nội"] >= 1

@@ -8,6 +8,7 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 from crawler.models.freshness import parse_date_string
+from crawler.models.level_matcher import strip_accents
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,56 @@ PG_USER = os.getenv("PG_USER", "crawljd")
 PG_PASSWORD = os.getenv("PG_PASSWORD", "")
 
 VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
+
+CANONICAL_LOCATIONS: Tuple[str, ...] = (
+    "Hồ Chí Minh",
+    "Hà Nội",
+    "Đà Nẵng",
+    "Remote",
+    "Cần Thơ",
+    "Hải Phòng",
+    "Bình Dương",
+    "Bắc Ninh",
+    "Đồng Nai",
+)
+
+LOCATION_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "ho chi minh": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "hcmc": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "tp.hcm": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "tp hcm": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "sai gon": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "saigon": ("Hồ Chí Minh", "Ho Chi Minh", "HCMC", "TP.HCM", "TP HCM", "Sài Gòn", "Saigon"),
+    "ha noi": ("Hà Nội", "Ha Noi", "Hanoi"),
+    "hanoi": ("Hà Nội", "Ha Noi", "Hanoi"),
+    "da nang": ("Đà Nẵng", "Da Nang", "Danang"),
+    "danang": ("Đà Nẵng", "Da Nang", "Danang"),
+    "remote": ("Remote", "Work from home", "WFH", "Từ xa"),
+    "wfh": ("Remote", "Work from home", "WFH", "Từ xa"),
+    "work from home": ("Remote", "Work from home", "WFH", "Từ xa"),
+    "tu xa": ("Remote", "Work from home", "WFH", "Từ xa"),
+    "can tho": ("Cần Thơ", "Can Tho"),
+    "hai phong": ("Hải Phòng", "Hai Phong"),
+    "binh duong": ("Bình Dương", "Binh Duong"),
+    "bac ninh": ("Bắc Ninh", "Bac Ninh"),
+    "dong nai": ("Đồng Nai", "Dong Nai"),
+}
+
+
+def expand_location_patterns(location: str) -> List[str]:
+    """Expand a canonical/alias location into accented + unaccented DB match patterns."""
+    cleaned = (location or "").strip()
+    if not cleaned:
+        return []
+    key = strip_accents(cleaned).replace("đ", "d").strip()
+    aliases = LOCATION_ALIASES.get(key)
+    if not aliases:
+        return [cleaned]
+    expanded = [cleaned]
+    for alias in aliases:
+        if alias not in expanded:
+            expanded.append(alias)
+    return expanded
 
 
 def normalize_job_status(status: Optional[str]) -> str:
@@ -686,8 +737,13 @@ class PgVectorStorage:
             loc_list = []
 
         if loc_list:
+            expanded_locs: List[str] = []
+            for loc in loc_list:
+                for variant in expand_location_patterns(loc):
+                    if variant not in expanded_locs:
+                        expanded_locs.append(variant)
             loc_conditions = []
-            for idx, loc in enumerate(loc_list):
+            for idx, loc in enumerate(expanded_locs):
                 key = f"loc_pattern_{idx}"
                 loc_conditions.append(f"locations ILIKE %({key})s")
                 params[key] = f"%{loc}%"
@@ -755,3 +811,74 @@ class PgVectorStorage:
                                 break
 
         return results[:top_k]
+
+    def get_filter_options(self, status: str = "RECRUITING") -> Dict[str, Any]:
+        """Return live filter options and job counts directly from PostgreSQL."""
+        normalized_status = normalize_job_status(status)
+        status_where = ""
+        if normalized_status == "RECRUITING":
+            status_where = "WHERE is_closed = 0"
+        elif normalized_status == "EXPIRED":
+            status_where = "WHERE is_closed = 1"
+
+        with self._get_connection(statement_timeout_ms=5000) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting_count,
+                        COUNT(*) FILTER (WHERE is_closed = 1) AS expired_count,
+                        COUNT(*) AS total_count
+                    FROM jobs;
+                    """
+                )
+                s_row = cur.fetchone()
+                statuses = {
+                    "RECRUITING": int(s_row[0] or 0) if s_row else 0,
+                    "EXPIRED": int(s_row[1] or 0) if s_row else 0,
+                    "ALL": int(s_row[2] or 0) if s_row else 0,
+                }
+
+                cur.execute(
+                    f"""
+                    SELECT source, COUNT(*)
+                    FROM jobs
+                    {status_where}
+                    GROUP BY source
+                    ORDER BY COUNT(*) DESC, source ASC;
+                    """
+                )
+                platforms = [{"value": row[0], "count": int(row[1])} for row in cur.fetchall() if row[0]]
+
+                cur.execute(
+                    f"""
+                    SELECT job_level, COUNT(*)
+                    FROM jobs
+                    {status_where}
+                    GROUP BY job_level
+                    ORDER BY COUNT(*) DESC, job_level ASC;
+                    """
+                )
+                levels = [{"value": row[0], "count": int(row[1])} for row in cur.fetchall() if row[0]]
+
+                locations: List[Dict[str, Any]] = []
+                for canonical in CANONICAL_LOCATIONS:
+                    variants = expand_location_patterns(canonical)
+                    clauses = [f"locations ILIKE %(p_{i})s" for i in range(len(variants))]
+                    loc_params = {f"p_{i}": f"%{v}%" for i, v in enumerate(variants)}
+                    combined_where = (
+                        f"{status_where} AND ({' OR '.join(clauses)})"
+                        if status_where
+                        else f"WHERE ({' OR '.join(clauses)})"
+                    )
+                    cur.execute(f"SELECT COUNT(*) FROM jobs {combined_where};", loc_params)
+                    cnt = int(cur.fetchone()[0] or 0)
+                    locations.append({"value": canonical, "count": cnt})
+
+        return {
+            "status_filter": normalized_status,
+            "statuses": statuses,
+            "platforms": platforms,
+            "levels": levels,
+            "locations": locations,
+        }
