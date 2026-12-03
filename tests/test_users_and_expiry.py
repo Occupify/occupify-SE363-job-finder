@@ -314,6 +314,11 @@ class TestInitDbSchema:
         assert "CREATE TABLE IF NOT EXISTS user_cvs" in all_sql
         assert "CREATE INDEX IF NOT EXISTS idx_user_cvs_user_id ON user_cvs (user_id, uploaded_at DESC)" in all_sql
         assert "CREATE INDEX IF NOT EXISTS idx_user_cvs_user_sha ON user_cvs (user_id, sha256)" in all_sql
+        assert "UPDATE jobs SET locations = " in all_sql
+        assert "regexp_replace(" in all_sql
+        assert "Ho Chi Minh" in all_sql
+        assert "Hồ Chí Minh" in all_sql
+        assert "WHERE locations IS NOT NULL AND locations ~*" in all_sql
 
 
 # ---------------------------------------------------------------------------
@@ -421,13 +426,15 @@ class TestExpirySweepAndPruning:
             "url": "https://example.com/renewed",
             "title": "Backend Engineer",
             "company_name": "Acme",
+            "locations": ["Ho Chi Minh, District 7", "Ha Noi"],
             "is_closed": 0,
             "posted_date": "2026-10-15",
             "expired_date": "2026-11-15",
             "crawled_at": "2026-10-15T12:00:00Z",
         }
         assert storage.save_batch([(job, None, "")]) == 1
-        sql, _ = executed[0]
+        sql, batch_rows = executed[0]
+        assert batch_rows[0]["locations"] == "Hồ Chí Minh, District 7, Hà Nội"
         assert "posted_date = COALESCE(NULLIF(EXCLUDED.posted_date, ''), jobs.posted_date)" in sql
         assert "expired_date = COALESCE(NULLIF(EXCLUDED.expired_date, ''), jobs.expired_date)" in sql
         assert "crawled_at = EXCLUDED.crawled_at" in sql

@@ -1,7 +1,8 @@
+import time
 import pytest
 from crawler.models.job import JobPosting, SalaryInfo
 from services.embedder import format_job_text, JobEmbedder
-from services.storage.pgvector_storage import PgVectorStorage
+from services.storage import CANONICAL_LOCATIONS, PgVectorStorage, normalize_location_text
 
 
 def create_test_job(job_id: str = "1") -> JobPosting:
@@ -176,7 +177,7 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     # 2. strict_filters=False should execute fallback query when results < top_k, preserving status filter
     executed_queries.clear()
     storage.query_knn_cosine(
-        query_vector=[0.1] * 1024,
+        query_vector=[0.1] * 4,
         top_k=5,
         platforms="vietnamworks",
         strict_filters=False,
@@ -185,4 +186,146 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     fallback_sql, _ = executed_queries[1]
     assert "is_closed = 0" in fallback_sql
     assert "expired_date" in fallback_sql.split("FROM jobs")[0]
+
+
+def test_canonical_locations_deduplicated_and_normalize_location_text():
+    """Verify CANONICAL_LOCATIONS has 9 unique entries and normalize_location_text is idempotent & ReDoS-safe."""
+    expected_canonical = (
+        "Hồ Chí Minh",
+        "Hà Nội",
+        "Đà Nẵng",
+        "Remote",
+        "Cần Thơ",
+        "Hải Phòng",
+        "Bình Dương",
+        "Bắc Ninh",
+        "Đồng Nai",
+    )
+    assert CANONICAL_LOCATIONS == expected_canonical
+    assert len(CANONICAL_LOCATIONS) == 9
+    assert len(set(CANONICAL_LOCATIONS)) == 9
+    for forbidden in ("Ho Chi Minh", "Ha Noi", "Da Nang"):
+        assert forbidden not in CANONICAL_LOCATIONS
+
+    cases = [
+        ("Ho Chi Minh", "Hồ Chí Minh"),
+        ("ho chi minh, District 7", "Hồ Chí Minh, District 7"),
+        ("Ha Noi", "Hà Nội"),
+        ("Hanoi / HCMC", "Hà Nội / HCMC"),
+        ("HA NOI, Cau Giay", "Hà Nội, Cau Giay"),
+        ("Da Nang", "Đà Nẵng"),
+        ("Danang", "Đà Nẵng"),
+        ("Can Tho", "Cần Thơ"),
+        ("Hai Phong", "Hải Phòng"),
+        ("Binh Duong", "Bình Dương"),
+        ("Bac Ninh", "Bắc Ninh"),
+        ("Dong Nai", "Đồng Nai"),
+        ("Hồ Chí Minh, Hà Nội, Đà Nẵng, 123 Le Loi Street", "Hồ Chí Minh, Hà Nội, Đà Nẵng, 123 Le Loi Street"),
+        ("Hanoian developer in Danang", "Hanoian developer in Đà Nẵng"),
+        ("", ""),
+        (None, ""),
+    ]
+    for raw, expected in cases:
+        result = normalize_location_text(raw)
+        assert result == expected
+        # Idempotency check
+        assert normalize_location_text(result) == expected
+
+    # ReDoS safety: 50 KB adversarial string completes cleanly in linear time
+    huge_text = ("Ho Chi Minh, Ha Noi, District 7, " * 1600) + ("x" * 2000)
+    assert len(huge_text) > 50_000
+    t0 = time.perf_counter()
+    normalized_huge = normalize_location_text(huge_text)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert "Ho Chi Minh" not in normalized_huge
+    assert "Ha Noi" not in normalized_huge
+    assert "Hồ Chí Minh" in normalized_huge
+    assert "Hà Nội" in normalized_huge
+    assert elapsed_ms < 100.0, f"normalize_location_text took {elapsed_ms:.1f}ms on 50KB input"
+
+
+def test_pgvector_query_knn_cosine_default_strict_and_all_platforms_unit(monkeypatch):
+    """Verify strict_filters defaults to True and platforms=['all'] omits source LIKE filter."""
+    executed_queries = []
+    entry_row = [("job:entry-1", "Entry Python Dev", "Entry", "vietnamworks", 0, "2026-12-31", 0.91)]
+
+    class FakeCursor:
+        description = [
+            ("id",),
+            ("title",),
+            ("job_level",),
+            ("source",),
+            ("is_closed",),
+            ("expired_date",),
+            ("similarity",),
+        ]
+
+        def execute(self, sql, params=None):
+            executed_queries.append((sql, params))
+
+        def fetchall(self):
+            return list(entry_row)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    storage = object.__new__(PgVectorStorage)
+    storage.dim = 1024
+    storage.conn_info = "mock"
+    monkeypatch.setattr(storage, "_get_connection", lambda statement_timeout_ms=None: FakeConn())
+
+    # 1. Default strict_filters=True: 1 Entry match out of top_k=10 MUST NOT trigger fallback query
+    res_default = storage.query_knn_cosine(
+        query_vector=[0.1] * 4,
+        top_k=10,
+        level=["Entry"],
+    )
+    assert len(res_default) == 1
+    assert res_default[0]["job_level"] == "Entry"
+    assert len(executed_queries) == 1
+    assert "job_level LIKE %(level_pattern)s" in executed_queries[0][0]
+    assert executed_queries[0][1]["level_pattern"] == "%Entry%"
+
+    # 2. platforms=['all'] and platforms=['all', 'itviec'] omit source LIKE clause completely
+    for all_plat in (["all"], ["ALL"], "all", ["all", "itviec"]):
+        executed_queries.clear()
+        storage.query_knn_cosine(
+            query_vector=[0.1] * 4,
+            top_k=10,
+            platforms=all_plat,
+        )
+        assert len(executed_queries) == 1
+        sql_all, params_all = executed_queries[0]
+        assert "source LIKE" not in sql_all
+        assert not any(k.startswith("plat_pattern") for k in params_all)
+
+    # 3. Multi-platform selection generates 3 source LIKE OR clauses
+    executed_queries.clear()
+    storage.query_knn_cosine(
+        query_vector=[0.1] * 4,
+        top_k=10,
+        platforms=["vietnamworks", "itviec", "topcv"],
+    )
+    assert len(executed_queries) == 1
+    sql_multi_plat, params_multi_plat = executed_queries[0]
+    assert (
+        "(source LIKE %(plat_pattern_0)s OR source LIKE %(plat_pattern_1)s OR source LIKE %(plat_pattern_2)s)"
+        in sql_multi_plat
+    )
+    assert params_multi_plat["plat_pattern_0"] == "%vietnamworks%"
+    assert params_multi_plat["plat_pattern_1"] == "%itviec%"
+    assert params_multi_plat["plat_pattern_2"] == "%topcv%"
 

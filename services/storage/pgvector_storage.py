@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Union, Tuple, Set, Optional
 import psycopg
@@ -21,11 +22,8 @@ VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
 
 CANONICAL_LOCATIONS: Tuple[str, ...] = (
     "Hồ Chí Minh",
-    "Ho Chi Minh",
     "Hà Nội",
-    "Ha Noi",
     "Đà Nẵng",
-    "Da Nang",
     "Remote",
     "Cần Thơ",
     "Hải Phòng",
@@ -33,6 +31,47 @@ CANONICAL_LOCATIONS: Tuple[str, ...] = (
     "Bắc Ninh",
     "Đồng Nai",
 )
+
+_LOCATION_ASCII_MAP: Tuple[Tuple[str, str], ...] = (
+    ("Ho Chi Minh", "Hồ Chí Minh"),
+    ("Ha Noi", "Hà Nội"),
+    ("Hanoi", "Hà Nội"),
+    ("Da Nang", "Đà Nẵng"),
+    ("Danang", "Đà Nẵng"),
+    ("Can Tho", "Cần Thơ"),
+    ("Hai Phong", "Hải Phòng"),
+    ("Binh Duong", "Bình Dương"),
+    ("Bac Ninh", "Bắc Ninh"),
+    ("Dong Nai", "Đồng Nai"),
+)
+
+_LOCATION_ASCII_LOOKUP: Dict[str, str] = {src.lower(): dst for src, dst in _LOCATION_ASCII_MAP}
+_LOCATION_ASCII_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(src) for src, _ in _LOCATION_ASCII_MAP) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_location_text(raw: Optional[str]) -> str:
+    """Normalize ASCII Vietnamese province names to canonical accented forms (idempotent, ReDoS-safe)."""
+    if raw is None:
+        return ""
+    text = str(raw)
+    if not text:
+        return ""
+    return _LOCATION_ASCII_RE.sub(lambda m: _LOCATION_ASCII_LOOKUP[m.group(0).lower()], text)
+
+
+def _build_location_backfill_sql() -> str:
+    """Build idempotent PostgreSQL UPDATE SQL to normalize ASCII province names in jobs.locations."""
+    expr = "locations"
+    for src, dst in _LOCATION_ASCII_MAP:
+        expr = f"regexp_replace({expr}, '\\m{src}\\M', '{dst}', 'gi')"
+    pattern = "|".join(src for src, _ in _LOCATION_ASCII_MAP)
+    return (
+        f"UPDATE jobs SET locations = {expr} "
+        f"WHERE locations IS NOT NULL AND locations ~* '\\m({pattern})\\M';"
+    )
 
 
 def normalize_job_status(status: Optional[str]) -> str:
@@ -169,6 +208,9 @@ class PgVectorStorage:
                 cur.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_pg_jobs_expired_at ON jobs (expired_at) WHERE is_closed = 1;")
 
+                # Idempotent backfill normalizing ASCII Vietnamese province names in pre-existing rows
+                cur.execute(_build_location_backfill_sql())
+
                 # Gateway user tracking table
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS users (
@@ -270,6 +312,7 @@ class PgVectorStorage:
             loc_val = d.get("locations", "")
             if isinstance(loc_val, list):
                 loc_val = ", ".join(loc_val)
+            loc_val = normalize_location_text(loc_val)
 
             raw_id = d.get("id")
             if raw_id is None or not str(raw_id).strip():
@@ -668,7 +711,7 @@ class PgVectorStorage:
         level: Optional[Union[str, List[str]]] = None,
         locations: Optional[Union[str, List[str]]] = None,
         platforms: Optional[Union[str, List[str]]] = None,
-        strict_filters: bool = False,
+        strict_filters: bool = True,
         status: str = "RECRUITING",
     ) -> List[Dict[str, Any]]:
         """KNN search using cosine distance (<=>) with status, location, level, and platform filters."""
@@ -721,12 +764,15 @@ class PgVectorStorage:
                 params[key] = f"%{loc}%"
             where_clauses.append(f"({' OR '.join(loc_conditions)})")
 
-        # 3. Platform filter (exact LIKE match on jobs.source)
+        # 3. Platform filter (exact LIKE match on jobs.source; "all" searches all platforms)
         if isinstance(platforms, str) and platforms.strip():
             plat_list = [p.strip() for p in platforms.split(",") if p.strip()]
         elif isinstance(platforms, list):
             plat_list = [str(p).strip() for p in platforms if str(p).strip()]
         else:
+            plat_list = []
+
+        if any(p.lower() == "all" for p in plat_list):
             plat_list = []
 
         if plat_list:

@@ -18,7 +18,7 @@ from services.api_serving import (
     JobSearchRequest,
 )
 from services.storage.cv_storage import CVFileStorage
-from services.storage.pgvector_storage import normalize_job_status
+from services.storage.pgvector_storage import CANONICAL_LOCATIONS, normalize_job_status
 
 
 def test_parse_min_exp():
@@ -424,7 +424,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
         "/api/jobs/search",
         json={
             "keyword": "Python'; DROP TABLE jobs; --",
-            "location": "Ho Chi Minh",
+            "location": "Hồ Chí Minh",
             "platform": "topcv",
             "use_reranker": True,
             "top_k": 2,
@@ -433,7 +433,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     assert resp_post.status_code == 200
     data_post = resp_post.json()
     assert data_post["ranking_model"] == "xgb_ranker"
-    assert data_post["target_locations"] == ["Ho Chi Minh"]
+    assert data_post["target_locations"] == ["Hồ Chí Minh"]
     assert data_post["target_platforms"] == ["topcv"]
     assert data_post["total_matches"] == 2
 
@@ -1179,12 +1179,12 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
-    # 2. GET /api/jobs/search with comma-separated query strings (exact enum values, no synonym mapping)
+    # 2. GET /api/jobs/search with comma-separated query strings (exact canonical enum values)
     r_get_csv = client.get(
         "/api/jobs/search",
         params={
             "q": "Python Backend",
-            "location": "Ho Chi Minh, Ha Noi",
+            "location": "Đà Nẵng, Remote",
             "level": "Middle, Senior",
             "platform": "vietnamworks, itviec",
             "strict_filters": "true",
@@ -1192,10 +1192,10 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     )
     assert r_get_csv.status_code == 200
     b_csv = r_get_csv.json()
-    assert b_csv["target_locations"] == ["Ho Chi Minh", "Ha Noi"]
+    assert b_csv["target_locations"] == ["Đà Nẵng", "Remote"]
     assert b_csv["target_levels"] == ["Middle", "Senior"]
     assert b_csv["target_platforms"] == ["vietnamworks", "itviec"]
-    assert fake_storage.last_kwargs["locations"] == ["Ho Chi Minh", "Ha Noi"]
+    assert fake_storage.last_kwargs["locations"] == ["Đà Nẵng", "Remote"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
     assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
 
@@ -1317,3 +1317,413 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     # 8. Synonyms like 'HCMC' / 'Saigon' are strictly rejected (no synonym mapping)
     assert client.get("/api/jobs/search", params={"q": "Python", "location": "HCMC"}).status_code == 422
     assert client.post("/api/jobs/search", json={"keyword": "Python", "locations": ["Saigon"]}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# F-T1-02..05: Deduplicated Locations, "all"/Multi Platform, Strict Filters Default
+# ---------------------------------------------------------------------------
+
+
+class _StrictFilteringFakeStorage(_FakeStorage):
+    """Mirrors PgVectorStorage.query_knn_cosine strict vs backfill semantics for Tier 1 API tests."""
+
+    def query_knn_cosine(self, **kwargs):
+        self.last_kwargs = kwargs
+        if self.error is not None:
+            raise self.error
+        status = normalize_job_status(kwargs.get("status", "RECRUITING"))
+        top_k = int(kwargs.get("top_k", 10))
+        strict_filters = bool(kwargs.get("strict_filters", True))
+
+        level = kwargs.get("level")
+        level_list = [level] if isinstance(level, str) else list(level or [])
+        locations = kwargs.get("locations")
+        loc_list = [locations] if isinstance(locations, str) else list(locations or [])
+        platforms = kwargs.get("platforms")
+        plat_list = [platforms] if isinstance(platforms, str) else list(platforms or [])
+        if any(str(p).lower() == "all" for p in plat_list):
+            plat_list = []
+
+        status_rows = []
+        for row in self.rows:
+            is_closed = int(row.get("is_closed", 0))
+            if status == "RECRUITING" and is_closed != 0:
+                continue
+            if status == "EXPIRED" and is_closed != 1:
+                continue
+            status_rows.append(dict(row))
+
+        matched = []
+        for row in status_rows:
+            if level_list and not any(lv in (row.get("job_level") or "") for lv in level_list):
+                continue
+            if loc_list and not any(loc in (row.get("locations") or "") for loc in loc_list):
+                continue
+            if plat_list and not any(pl in (row.get("source") or "") for pl in plat_list):
+                continue
+            matched.append(row)
+
+        if not strict_filters and len(matched) < top_k and (level_list or loc_list or plat_list):
+            existing = {r["id"] for r in matched}
+            for row in status_rows:
+                if row["id"] not in existing:
+                    matched.append(row)
+                    existing.add(row["id"])
+                    if len(matched) >= top_k:
+                        break
+
+        return matched[:top_k]
+
+
+def _entry_and_senior_candidates():
+    return [
+        {
+            "id": "vietnamworks:entry-1",
+            "source": "vietnamworks",
+            "url": "https://www.vietnamworks.com/entry-python-1",
+            "title": "Entry Python Developer",
+            "company_name": "Starter Labs",
+            "locations": "Hồ Chí Minh",
+            "job_level": "Entry",
+            "role_category": "software",
+            "skills": "Python, FastAPI",
+            "salary_raw": "12 - 15 triệu",
+            "salary_min": 12000000.0,
+            "salary_max": 15000000.0,
+            "experience": "0 năm",
+            "is_closed": 0,
+            "expired_date": "2026-12-31",
+            "similarity": 0.78,
+        },
+        {
+            "id": "itviec:senior-1",
+            "source": "itviec",
+            "url": "https://itviec.com/it-jobs/senior-python-1",
+            "title": "Senior Python Architect",
+            "company_name": "Enterprise Co",
+            "locations": "Hồ Chí Minh",
+            "job_level": "Senior",
+            "role_category": "software",
+            "skills": "Python, FastAPI, Docker, Kafka",
+            "salary_raw": "50 - 70 triệu",
+            "salary_min": 50000000.0,
+            "salary_max": 70000000.0,
+            "experience": "5 năm",
+            "is_closed": 0,
+            "expired_date": "2026-12-31",
+            "similarity": 0.95,
+        },
+        {
+            "id": "topcv:senior-2",
+            "source": "topcv",
+            "url": "https://www.topcv.vn/viec-lam/senior-backend-2",
+            "title": "Senior Backend Engineer",
+            "company_name": "Scale Corp",
+            "locations": "Hà Nội",
+            "job_level": "Senior",
+            "role_category": "software",
+            "skills": "Python, PostgreSQL",
+            "salary_raw": "45 - 60 triệu",
+            "salary_min": 45000000.0,
+            "salary_max": 60000000.0,
+            "experience": "4 năm",
+            "is_closed": 0,
+            "expired_date": "2026-12-31",
+            "similarity": 0.91,
+        },
+        {
+            "id": "topdev:middle-1",
+            "source": "topdev",
+            "url": "https://topdev.vn/detail-jobs/middle-backend-1",
+            "title": "Middle Python Engineer",
+            "company_name": "Mid Tech",
+            "locations": "Đà Nẵng",
+            "job_level": "Middle",
+            "role_category": "software",
+            "skills": "Python, Django",
+            "salary_raw": "25 - 35 triệu",
+            "salary_min": 25000000.0,
+            "salary_max": 35000000.0,
+            "experience": "2 năm",
+            "is_closed": 0,
+            "expired_date": "2026-12-31",
+            "similarity": 0.84,
+        },
+    ]
+
+
+def test_location_filter_deduplicated_exact_nine_and_ascii_rejected_422(monkeypatch, tmp_path):
+    """F-T1-02: JobLocationFilter has exact 9 canonical Vietnamese/Remote values and rejects ASCII duplicates."""
+    values = [member.value for member in api_mod.JobLocationFilter]
+    assert len(values) == 9
+    assert len(set(values)) == 9
+    assert values == list(CANONICAL_LOCATIONS)
+    for forbidden in ("Ho Chi Minh", "Ha Noi", "Da Nang"):
+        assert forbidden not in values
+
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", _FakeStorage())
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    cv_bytes = b"Python Backend Developer 2 years experience"
+    for bad_loc in ("Ho Chi Minh", "Ha Noi", "Da Nang"):
+        assert client.get("/api/jobs/search", params={"q": "Python", "location": bad_loc}).status_code == 422
+        assert client.post("/api/jobs/search", json={"keyword": "Python", "location": bad_loc}).status_code == 422
+        assert client.post("/api/jobs/search", json={"keyword": "Python", "locations": [bad_loc]}).status_code == 422
+        assert (
+            client.post(
+                "/api/jobs/cv-search",
+                files={"file": ("cv.txt", cv_bytes, "text/plain")},
+                data={"location": bad_loc},
+            ).status_code
+            == 422
+        )
+
+
+def test_platform_filter_all_and_multi_platform_across_endpoints(monkeypatch, tmp_path):
+    """F-T1-03: JobPlatformFilter has 14 values with 'all' first; 'all' clears SQL platform restriction."""
+    platform_values = [member.value for member in api_mod.JobPlatformFilter]
+    assert len(platform_values) == 14
+    assert platform_values[0] == "all"
+    assert set(platform_values[1:]) == {
+        "vietnamworks",
+        "itviec",
+        "topcv",
+        "topdev",
+        "careerlink",
+        "timviec365",
+        "indeed",
+        "glints",
+        "careerviet",
+        "jobsgo",
+        "vieclam24h",
+        "123job",
+        "ybox",
+    }
+
+    fake_storage = _StrictFilteringFakeStorage(rows=_entry_and_senior_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+    cv_bytes = b"Python FastAPI PostgreSQL Developer building backend services."
+
+    # 1. Omitted platform -> storage gets None, target_platforms == []
+    r_omit = client.get("/api/jobs/search", params={"q": "Python"})
+    assert r_omit.status_code == 200
+    assert r_omit.json()["target_platforms"] == []
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    # 2. platform=["all"] alone -> storage gets None, target_platforms == ["all"], returns all 4 platforms
+    r_get_all = client.get("/api/jobs/search", params=[("q", "Python"), ("platform", "all")])
+    assert r_get_all.status_code == 200
+    assert r_get_all.json()["target_platforms"] == ["all"]
+    assert r_get_all.json()["total_matches"] == 4
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    r_post_all = client.post("/api/jobs/search", json={"keyword": "Python", "platforms": ["ALL"]})
+    assert r_post_all.status_code == 200
+    assert r_post_all.json()["target_platforms"] == ["all"]
+    assert r_post_all.json()["total_matches"] == 4
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    r_cv_all = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv_all.txt", cv_bytes, "text/plain")},
+        data={"platform": "all"},
+    )
+    assert r_cv_all.status_code == 200
+    assert r_cv_all.json()["target_platforms"] == ["all"]
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    # 3. platform=["all", "itviec"] combined -> storage gets None, target_platforms == ["all"]
+    r_get_combo = client.get("/api/jobs/search", params=[("q", "Python"), ("platform", "all"), ("platform", "itviec")])
+    assert r_get_combo.status_code == 200
+    assert r_get_combo.json()["target_platforms"] == ["all"]
+    assert r_get_combo.json()["total_matches"] == 4
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    r_post_combo = client.post("/api/jobs/search", json={"keyword": "Python", "platforms": ["all", "itviec"]})
+    assert r_post_combo.status_code == 200
+    assert r_post_combo.json()["target_platforms"] == ["all"]
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    r_cv_combo = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv_combo.txt", cv_bytes, "text/plain")},
+        data={"platform": ["all", "itviec"]},
+    )
+    assert r_cv_combo.status_code == 200
+    assert r_cv_combo.json()["target_platforms"] == ["all"]
+    assert fake_storage.last_kwargs["platforms"] is None
+
+    # 4. Multi-platform ["vietnamworks", "itviec", "topcv"] -> passes all 3, excludes topdev
+    three_platforms = ["vietnamworks", "itviec", "topcv"]
+
+    r_get_3 = client.get(
+        "/api/jobs/search",
+        params=[("q", "Python")] + [("platform", p) for p in three_platforms],
+    )
+    assert r_get_3.status_code == 200
+    b_get_3 = r_get_3.json()
+    assert b_get_3["target_platforms"] == three_platforms
+    assert fake_storage.last_kwargs["platforms"] == three_platforms
+    assert {j["platform"] for j in b_get_3["jobs"]} == set(three_platforms)
+
+    r_post_3 = client.post("/api/jobs/search", json={"keyword": "Python", "platforms": three_platforms})
+    assert r_post_3.status_code == 200
+    b_post_3 = r_post_3.json()
+    assert b_post_3["target_platforms"] == three_platforms
+    assert fake_storage.last_kwargs["platforms"] == three_platforms
+    assert {j["platform"] for j in b_post_3["jobs"]} == set(three_platforms)
+
+    r_cv_3 = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv_3.txt", cv_bytes, "text/plain")},
+        data={"platform": three_platforms},
+    )
+    assert r_cv_3.status_code == 200
+    b_cv_3 = r_cv_3.json()
+    assert b_cv_3["target_platforms"] == three_platforms
+    assert fake_storage.last_kwargs["platforms"] == three_platforms
+    assert {j["platform"] for j in b_cv_3["jobs"]}.issubset(set(three_platforms))
+
+
+def test_strict_filters_default_true_entry_never_leaks_senior_and_opt_in_false(monkeypatch, tmp_path):
+    """F-T1-04: strict_filters defaults to True everywhere; level=Entry returns ONLY Entry (0 Senior)."""
+    assert JobSearchRequest().strict_filters is True
+
+    fake_storage = _StrictFilteringFakeStorage(rows=_entry_and_senior_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+    monkeypatch.setattr(api_mod, "ranker", _FakeRanker())
+    client = TestClient(app)
+
+    # 1. GET /api/jobs/search default strict_filters=True
+    r_get = client.get("/api/jobs/search", params={"q": "Python", "level": "Entry", "top_k": "10"})
+    assert r_get.status_code == 200
+    b_get = r_get.json()
+    assert fake_storage.last_kwargs["strict_filters"] is True
+    assert b_get["total_matches"] == 1
+    assert [j["job_level"] for j in b_get["jobs"]] == ["Entry"]
+
+    # 2. POST /api/jobs/search default strict_filters=True (even with XGBRanker enabled)
+    r_post = client.post(
+        "/api/jobs/search",
+        json={"keyword": "Python", "levels": ["Entry"], "use_reranker": True, "top_k": 10},
+    )
+    assert r_post.status_code == 200
+    b_post = r_post.json()
+    assert fake_storage.last_kwargs["strict_filters"] is True
+    assert b_post["total_matches"] == 1
+    assert [j["job_level"] for j in b_post["jobs"]] == ["Entry"]
+
+    # 3. POST /api/jobs/cv-search default strict_filters=True (with XGBRanker enabled)
+    cv_bytes = b"Recent CS graduate seeking Python FastAPI developer role."
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("entry_cv.txt", cv_bytes, "text/plain")},
+        data={"level": "Entry", "top_k": "10"},
+    )
+    assert r_cv.status_code == 200
+    b_cv = r_cv.json()
+    assert fake_storage.last_kwargs["strict_filters"] is True
+    assert b_cv["total_matches"] == 1
+    assert [j["job_level"] for j in b_cv["jobs"]] == ["Entry"]
+
+    # 4. Explicit strict_filters=False opt-in still works across all 3 endpoints
+    r_get_relaxed = client.get(
+        "/api/jobs/search",
+        params={"q": "Python", "level": "Entry", "top_k": "10", "strict_filters": "false"},
+    )
+    assert r_get_relaxed.status_code == 200
+    assert fake_storage.last_kwargs["strict_filters"] is False
+    assert r_get_relaxed.json()["total_matches"] == 4
+
+    r_post_relaxed = client.post(
+        "/api/jobs/search",
+        json={"keyword": "Python", "levels": ["Entry"], "top_k": 10, "strict_filters": False},
+    )
+    assert r_post_relaxed.status_code == 200
+    assert fake_storage.last_kwargs["strict_filters"] is False
+    assert r_post_relaxed.json()["total_matches"] == 4
+
+    r_cv_relaxed = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("entry_cv_relaxed.txt", cv_bytes, "text/plain")},
+        data={"level": "Entry", "top_k": "10", "strict_filters": "false"},
+    )
+    assert r_cv_relaxed.status_code == 200
+    assert fake_storage.last_kwargs["strict_filters"] is False
+    assert r_cv_relaxed.json()["total_matches"] == 4
+
+    # 5. Empty string strict_filters on multipart form preserves True; invalid value returns 422
+    r_cv_empty = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("entry_cv_empty.txt", cv_bytes, "text/plain")},
+        data={"level": "Entry", "top_k": "10", "strict_filters": ""},
+    )
+    assert r_cv_empty.status_code == 200
+    assert fake_storage.last_kwargs["strict_filters"] is True
+    assert r_cv_empty.json()["total_matches"] == 1
+
+    r_cv_bad_bool = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("entry_cv_bad.txt", cv_bytes, "text/plain")},
+        data={"level": "Entry", "strict_filters": "not_a_bool"},
+    )
+    assert r_cv_bad_bool.status_code == 422
+
+
+def test_openapi_schema_locations_platforms_and_strict_defaults():
+    """F-T1-05: /api/jobs/openapi.json has 9 locations, 14 platforms ('all' first), array-$ref without anyOf, strict_filters=True."""
+    app.openapi_schema = None
+    client = TestClient(app)
+    resp = client.get("/api/jobs/openapi.json")
+    assert resp.status_code == 200
+    schema = resp.json()
+    comps = schema["components"]["schemas"]
+
+    # 9 unique canonical locations, 14 platforms with "all" first
+    loc_enum = comps["JobLocationFilter"]["enum"]
+    assert loc_enum == list(CANONICAL_LOCATIONS)
+    assert len(loc_enum) == 9
+
+    plat_enum = comps["JobPlatformFilter"]["enum"]
+    assert len(plat_enum) == 14
+    assert plat_enum[0] == "all"
+
+    # GET /api/jobs/search params: array of $ref without anyOf, strict_filters defaults to True
+    get_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/search"]["get"]["parameters"]}
+    for field_name, enum_name in (
+        ("location", "JobLocationFilter"),
+        ("level", "JobLevelFilter"),
+        ("platform", "JobPlatformFilter"),
+    ):
+        assert "anyOf" not in get_params[field_name]
+        assert get_params[field_name]["type"] == "array"
+        assert get_params[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
+    assert get_params["strict_filters"]["default"] is True
+
+    # POST /api/jobs/cv-search form fields: array of $ref without anyOf, strict_filters defaults to True
+    cv_ref = schema["paths"]["/api/jobs/cv-search"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    cv_props = comps[cv_ref.split("/")[-1]]["properties"]
+    for field_name, enum_name in (
+        ("location", "JobLocationFilter"),
+        ("level", "JobLevelFilter"),
+        ("platform", "JobPlatformFilter"),
+    ):
+        assert "anyOf" not in cv_props[field_name]
+        assert cv_props[field_name]["type"] == "array"
+        assert cv_props[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
+    assert cv_props["strict_filters"]["default"] is True
+
+    # JobSearchRequest JSON schema strict_filters default is True
+    assert comps["JobSearchRequest"]["properties"]["strict_filters"]["default"] is True

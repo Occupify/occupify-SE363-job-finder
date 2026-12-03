@@ -12,14 +12,14 @@ from enum import Enum
 import logging
 from pathlib import Path
 import re
-from typing import Annotated, List, Dict, Any, Literal, Optional
+from typing import Annotated, List, Dict, Any, Literal, Optional, Union
 from urllib.parse import quote
 
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel, BeforeValidator, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, WithJsonSchema, field_validator
 
 from services.embedder import JobEmbedder
 from services.storage.cv_storage import CVFileStorage, CVQuotaExceededError
@@ -260,6 +260,7 @@ class JobLevelFilter(str, Enum):
 
 
 class JobPlatformFilter(str, Enum):
+    ALL = "all"
     VIETNAMWORKS = "vietnamworks"
     ITVIEC = "itviec"
     TOPCV = "topcv"
@@ -286,11 +287,8 @@ class JobPlatformFilter(str, Enum):
 
 class JobLocationFilter(str, Enum):
     HO_CHI_MINH = "Hồ Chí Minh"
-    HO_CHI_MINH_ASCII = "Ho Chi Minh"
     HA_NOI = "Hà Nội"
-    HA_NOI_ASCII = "Ha Noi"
     DA_NANG = "Đà Nẵng"
-    DA_NANG_ASCII = "Da Nang"
     REMOTE = "Remote"
     CAN_THO = "Cần Thơ"
     HAI_PHONG = "Hải Phòng"
@@ -331,6 +329,29 @@ OptionalLevelListParam = Annotated[Optional[List[JobLevelFilter]], BeforeValidat
 OptionalPlatformListParam = Annotated[Optional[List[JobPlatformFilter]], BeforeValidator(_coerce_enum_list)]
 
 
+def _parse_bool_default_true(value: Any) -> bool:
+    """Parse boolean form input while preserving default=True when omitted or empty."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if not norm or norm in ("true", "1", "yes", "y", "on", "t"):
+            return True
+        if norm in ("false", "0", "no", "n", "off", "f"):
+            return False
+    raise ValueError("Input should be a valid boolean")
+
+
+# FastAPI treats missing Form(bool) as an unchecked HTML checkbox (False); Union[bool, str] preserves default=True.
+DefaultTrueFormBool = Annotated[
+    Union[bool, str],
+    AfterValidator(_parse_bool_default_true),
+    WithJsonSchema({"type": "boolean"}),
+]
+
+
 class FilterOptionCount(BaseModel):
     value: str
     count: int
@@ -361,7 +382,7 @@ class JobSearchRequest(BaseModel):
     description: Optional[str] = Field("", description="Optional career goals or experience summary")
     expected_salary: Optional[float] = Field(None, description="Optional expected salary for XGBRanker scoring")
     experience_years: Optional[float] = Field(None, description="Optional candidate years of experience for XGBRanker scoring")
-    strict_filters: bool = Field(False, description="If true, disable unfiltered KNN backfill when location/level/platform match fewer than top_k")
+    strict_filters: bool = Field(True, description="If true, enforce strict location/level/platform filters without unfiltered KNN backfill")
     use_reranker: bool = Field(False, description="If true, apply Stage-2 XGBRanker re-ranking")
     top_k: int = Field(10, ge=1, le=100, description="Max jobs to return")
 
@@ -583,6 +604,19 @@ def _merge_locations(location: Optional[Any], locations: Optional[List[Any]] = N
     return merged
 
 
+def _resolve_platforms(
+    platform: Optional[Any] = None,
+    platforms: Optional[List[Any]] = None,
+) -> tuple[Optional[List[str]], List[str]]:
+    """Resolve selected platforms into (storage_platforms, response_target_platforms)."""
+    merged = _merge_locations(platform, platforms)
+    if not merged:
+        return None, []
+    if any(p.lower() == JobPlatformFilter.ALL.value for p in merged):
+        return None, [JobPlatformFilter.ALL.value]
+    return merged, merged
+
+
 def _build_match_items(candidates: List[Dict[str, Any]], reranked: bool = False) -> List[JobMatchItem]:
     items: List[JobMatchItem] = []
     for rank_idx, j in enumerate(candidates, start=1):
@@ -718,7 +752,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     query_vector = embedder.embed_query(query_text)
 
     target_locs = _merge_locations(req.location, req.locations)
-    target_platforms = _merge_locations(req.platform, req.platforms)
+    storage_platforms, target_platforms = _resolve_platforms(req.platform, req.platforms)
     retrieve_k = min(max(req.top_k * 3, 30), 100) if req.use_reranker else req.top_k
 
     candidates = _query_storage_safe(
@@ -726,7 +760,7 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
         top_k=retrieve_k,
         level=level_param,
         locations=target_locs if target_locs else None,
-        platforms=target_platforms if target_platforms else None,
+        platforms=storage_platforms,
         strict_filters=req.strict_filters,
         status=normalized_status,
     )
@@ -884,7 +918,7 @@ def _process_cv_search_sync(
     effective_level_display = ", ".join(effective_levels) if effective_levels else None
     explicit_locations = _merge_locations(None, locations)
     effective_locations = explicit_locations if explicit_locations else _merge_locations(None, profile.locations)
-    target_platforms = _merge_locations(None, platforms)
+    storage_platforms, target_platforms = _resolve_platforms(None, platforms)
 
     query_parts = []
     if effective_role:
@@ -902,7 +936,7 @@ def _process_cv_search_sync(
         top_k=pool_size,
         level=effective_level_param,
         locations=effective_locations if effective_locations else None,
-        platforms=target_platforms if target_platforms else None,
+        platforms=storage_platforms,
         strict_filters=strict_filters,
         status=normalized_status,
     )
@@ -959,10 +993,10 @@ async def cv_upload_and_search(
     user_id: str = Form("guest"),
     location: Annotated[OptionalLocationListParam, Form(description="Select one or more target locations")] = None,
     level: Annotated[OptionalLevelListParam, Form(description="Select one or more target job levels")] = None,
-    platform: Annotated[OptionalPlatformListParam, Form(description="Select one or more recruitment platforms")] = None,
+    platform: Annotated[OptionalPlatformListParam, Form(description="Select one or more recruitment platforms (use 'all' for all platforms)")] = None,
     status: JobStatusFilter = Form(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     top_k: int = Form(10, ge=1, le=100),
-    strict_filters: bool = Form(False),
+    strict_filters: Annotated[DefaultTrueFormBool, Form(description="Enforce strict filters (disable unfiltered KNN backfill)")] = True,
 ):
     """Upload a CV (.pdf, .docx, .txt), persist validated CV, filter by status/location/level/platform, and rank."""
     if not embedder or not storage:
@@ -1083,10 +1117,10 @@ def search_jobs_get(
     keyword: Optional[str] = Query(None, description="Keyword alias"),
     location: Annotated[OptionalLocationListParam, Query(description="Select one or more target locations")] = None,
     level: Annotated[OptionalLevelListParam, Query(description="Select one or more target job levels")] = None,
-    platform: Annotated[OptionalPlatformListParam, Query(description="Select one or more recruitment platforms")] = None,
+    platform: Annotated[OptionalPlatformListParam, Query(description="Select one or more recruitment platforms (use 'all' for all platforms)")] = None,
     platforms: Annotated[OptionalPlatformListParam, Query(include_in_schema=False)] = None,
     status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
-    strict_filters: bool = Query(False, description="Disable unfiltered KNN backfill"),
+    strict_filters: bool = Query(True, description="Enforce strict filters (disable unfiltered KNN backfill)"),
     use_reranker: bool = Query(False, description="Apply Stage-2 XGBRanker"),
     top_k: int = Query(10, ge=1, le=100, description="Max jobs to return"),
     user_id: str = Query("guest", description="Candidate identifier"),

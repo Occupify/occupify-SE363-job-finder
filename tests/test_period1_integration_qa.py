@@ -1255,7 +1255,7 @@ def test_stage6_live_job_renewal_and_cv_dedup_quota(live_storage, monkeypatch, t
 
 
 def test_live_enum_location_aliases_and_filter_options(live_storage):
-    """Verify exact LIKE filtering (no synonym expansion) and multi-choice level/location queries on live Postgres."""
+    """Verify write-time location normalization, exact LIKE filtering, and canonical filter options on live Postgres."""
     storage, _ = live_storage
     vec = _make_unit_vector(axis=17)
     hcm_ascii = _make_job_dict(
@@ -1299,14 +1299,13 @@ def test_live_enum_location_aliases_and_filter_options(live_storage):
         ]
     )
 
-    # Exact LIKE: 'Ho Chi Minh' matches 'Ho Chi Minh' ONLY (excludes 'HCMC', 'Ha Noi', 'Da Nang')
+    # save_batch normalizes 'Ho Chi Minh' -> 'Hồ Chí Minh'; exact LIKE matches normalized HCM ONLY (excludes 'HCMC', 'Hà Nội', 'Đà Nẵng')
     hcm_matches = storage.query_knn_cosine(
         query_vector=vec,
         top_k=50,
-        locations=["Ho Chi Minh"],
+        locations=["Hồ Chí Minh"],
         platforms=["vietnamworks"],
         level="Middle",
-        strict_filters=True,
         status="RECRUITING",
     )
     hcm_ids = {r["id"] for r in hcm_matches}
@@ -1315,28 +1314,26 @@ def test_live_enum_location_aliases_and_filter_options(live_storage):
     assert "qa_p1_enum_hn_ascii" not in hcm_ids
     assert "qa_p1_enum_dn_junior" not in hcm_ids
 
-    # Searching accented 'Hồ Chí Minh' does NOT match synonym 'HCMC' or unaccented 'Ho Chi Minh'
-    hcm_accented_matches = storage.query_knn_cosine(
+    # Exact LIKE: unaccented 'Ho Chi Minh' does NOT match normalized 'Hồ Chí Minh' or synonym 'HCMC'
+    hcm_raw_matches = storage.query_knn_cosine(
         query_vector=vec,
         top_k=50,
-        locations=["Hồ Chí Minh"],
+        locations=["Ho Chi Minh"],
         platforms=["vietnamworks"],
         level="Middle",
-        strict_filters=True,
         status="RECRUITING",
     )
-    hcm_accented_ids = {r["id"] for r in hcm_accented_matches}
-    assert "qa_p1_enum_hcm_synonym" not in hcm_accented_ids
-    assert "qa_p1_enum_hcm_ascii" not in hcm_accented_ids
+    hcm_raw_ids = {r["id"] for r in hcm_raw_matches}
+    assert "qa_p1_enum_hcm_ascii" not in hcm_raw_ids
+    assert "qa_p1_enum_hcm_synonym" not in hcm_raw_ids
 
-    # Multi-choice levels (Middle + Senior) + multi-choice locations (Ho Chi Minh + Ha Noi) strictly returns BOTH and excludes Junior/Da Nang & HCMC
+    # Multi-choice levels (Middle + Senior) + multi-choice canonical locations (Hồ Chí Minh + Hà Nội) strictly returns BOTH and excludes Junior/Đà Nẵng & HCMC
     multi_matches = storage.query_knn_cosine(
         query_vector=vec,
         top_k=50,
-        locations=["Ho Chi Minh", "Ha Noi"],
+        locations=["Hồ Chí Minh", "Hà Nội"],
         platforms=["vietnamworks"],
         level=["Middle", "Senior"],
-        strict_filters=True,
         status="RECRUITING",
     )
     multi_ids = {r["id"] for r in multi_matches}
@@ -1345,10 +1342,272 @@ def test_live_enum_location_aliases_and_filter_options(live_storage):
     assert "qa_p1_enum_hcm_synonym" not in multi_ids
     assert "qa_p1_enum_dn_junior" not in multi_ids
 
-    # Live DB filter options endpoint helper returns exact LIKE counts including our seeded jobs
+    # Live DB filter options endpoint helper returns 9 canonical locations with zero ASCII duplicates
     opts = storage.get_filter_options(status="RECRUITING")
     assert opts["status_filter"] == "RECRUITING"
     assert opts["statuses"]["RECRUITING"] >= 4
     loc_map = {item["value"]: item["count"] for item in opts["locations"]}
-    assert loc_map["Ho Chi Minh"] >= 1
-    assert loc_map["Ha Noi"] >= 1
+    assert len(loc_map) == 9
+    assert "Ho Chi Minh" not in loc_map
+    assert "Ha Noi" not in loc_map
+    assert "Da Nang" not in loc_map
+    assert loc_map["Hồ Chí Minh"] >= 1
+    assert loc_map["Hà Nội"] >= 1
+    assert loc_map["Đà Nẵng"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Filter-Fix Live PostgreSQL Integration Tests (F-T2-01, F-T2-02, F-T2-03)
+# ---------------------------------------------------------------------------
+
+
+def test_f_t2_01_live_location_backfill_and_exact_like(live_storage):
+    """F-T2-01: Startup backfill normalizes raw ASCII locations idempotently and exact LIKE matches canonical form."""
+    storage, _ = live_storage
+    job_id = "qa_p1_f_t2_01_raw_hcm"
+    vec = _make_unit_vector(axis=19)
+
+    try:
+        # Insert raw ASCII location directly via SQL (bypassing save_batch normalization)
+        with storage._get_connection(register_vec=True, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO jobs (
+                            id, source, original_id, url, title, company_name,
+                            locations, job_level, is_closed, crawled_at, embedding
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s, %s::vector
+                        );
+                        """,
+                        (
+                            job_id,
+                            "vietnamworks",
+                            job_id,
+                            f"https://qa.occupify.local/jobs/{job_id}",
+                            "QA Backfill Engineer",
+                            "QA Test Corp",
+                            "Ho Chi Minh, District 1",
+                            "Senior",
+                            0,
+                            QA_REF_NOW.isoformat(),
+                            vec,
+                        ),
+                    )
+                    cur.execute("SELECT locations FROM jobs WHERE id = %s;", (job_id,))
+                    assert cur.fetchone()[0] == "Ho Chi Minh, District 1"
+
+        # 1st PgVectorStorage() init runs startup backfill
+        s1 = PgVectorStorage(**_pg_kwargs())
+        with s1._get_connection(register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT locations FROM jobs WHERE id = %s;", (job_id,))
+                normalized_val = cur.fetchone()[0]
+        assert normalized_val == "Hồ Chí Minh, District 1"
+
+        # Exact LIKE query with canonical 'Hồ Chí Minh' matches normalized row
+        matched = s1.query_knn_cosine(
+            query_vector=vec,
+            top_k=50,
+            locations=["Hồ Chí Minh"],
+            platforms=["vietnamworks"],
+            status="RECRUITING",
+        )
+        assert job_id in {r["id"] for r in matched}
+
+        # Exact LIKE query with unaccented 'Ho Chi Minh' does NOT match
+        raw_matched = s1.query_knn_cosine(
+            query_vector=vec,
+            top_k=50,
+            locations=["Ho Chi Minh"],
+            platforms=["vietnamworks"],
+            status="RECRUITING",
+        )
+        assert job_id not in {r["id"] for r in raw_matched}
+
+        # 2nd PgVectorStorage() init is idempotent (0 errors, identical normalized text)
+        s2 = PgVectorStorage(**_pg_kwargs())
+        with s2._get_connection(register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT locations FROM jobs WHERE id = %s;", (job_id,))
+                after_second_init = cur.fetchone()[0]
+        assert after_second_init == "Hồ Chí Minh, District 1"
+    finally:
+        with storage._get_connection(register_vec=False, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM jobs WHERE id = %s;", (job_id,))
+
+
+def test_f_t2_02_live_strict_level_default_and_explicit_backfill(live_storage):
+    """F-T2-02: Default strict_filters=True returns strictly Entry jobs (0 Senior); explicit strict_filters=False backfills Senior."""
+    storage, _ = live_storage
+    vec = _make_unit_vector(axis=20)
+    src = "qa_p1_f_t2_02_src"
+    seeded_ids = [
+        "qa_p1_f_t2_02_entry_1",
+        "qa_p1_f_t2_02_senior_1",
+        "qa_p1_f_t2_02_senior_2",
+        "qa_p1_f_t2_02_senior_3",
+    ]
+
+    try:
+        entry_job = _make_job_dict(
+            seeded_ids[0],
+            source=src,
+            title="QA Entry Python Developer",
+            locations="Hồ Chí Minh",
+            is_closed=0,
+        )
+        entry_job["job_level"] = "Entry"
+
+        senior_jobs = []
+        for idx, jid in enumerate(seeded_ids[1:], start=1):
+            sj = _make_job_dict(
+                jid,
+                source=src,
+                title=f"QA Senior Python Architect {idx}",
+                locations="Hồ Chí Minh",
+                is_closed=0,
+            )
+            sj["job_level"] = "Senior"
+            senior_jobs.append(sj)
+
+        records = [(entry_job, vec, "entry")] + [(sj, vec, "senior") for sj in senior_jobs]
+        assert storage.save_batch(records) == 4
+
+        # 1. Scoped to seeded source WITHOUT passing strict_filters -> strictly 1 Entry result and 0 Senior results
+        scoped_default = storage.query_knn_cosine(
+            query_vector=vec,
+            level=["Entry"],
+            platforms=[src],
+            top_k=10,
+        )
+        assert len(scoped_default) == 1
+        assert scoped_default[0]["id"] == seeded_ids[0]
+        assert scoped_default[0]["job_level"] == "Entry"
+        assert all(r["job_level"] != "Senior" for r in scoped_default)
+
+        # 2. Unscoped query WITHOUT passing strict_filters -> 100% Entry, 0 Senior, none of seeded Senior jobs leaked
+        unscoped_default = storage.query_knn_cosine(
+            query_vector=vec,
+            level=["Entry"],
+            top_k=10,
+        )
+        unscoped_ids = {r["id"] for r in unscoped_default}
+        assert seeded_ids[0] in unscoped_ids
+        assert all("Entry" in (r.get("job_level") or "") for r in unscoped_default)
+        assert not any(jid in unscoped_ids for jid in seeded_ids[1:])
+
+        # 3. Explicit strict_filters=False backfills the 3 Senior jobs alongside the 1 Entry job
+        relaxed = storage.query_knn_cosine(
+            query_vector=vec,
+            level=["Entry"],
+            platforms=[src],
+            top_k=10,
+            strict_filters=False,
+        )
+        relaxed_ids = {r["id"] for r in relaxed}
+        assert seeded_ids[0] in relaxed_ids
+        for senior_id in seeded_ids[1:]:
+            assert senior_id in relaxed_ids
+        assert any(r["job_level"] == "Senior" for r in relaxed)
+    finally:
+        with storage._get_connection(register_vec=False, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM jobs WHERE id = ANY(%s);", (seeded_ids,))
+
+
+def test_f_t2_03_live_multi_platform_and_all(live_storage):
+    """F-T2-03: platforms=['all'] & ['all','itviec'] return all 3 platforms; ['vietnamworks','itviec'] excludes topcv."""
+    storage, _ = live_storage
+    vec = _make_unit_vector(axis=21)
+    seeded_ids = [
+        "qa_p1_f_t2_03_vnw",
+        "qa_p1_f_t2_03_itv",
+        "qa_p1_f_t2_03_tcv",
+    ]
+
+    try:
+        records = [
+            (
+                _make_job_dict(
+                    seeded_ids[0],
+                    source="vietnamworks",
+                    title="QA Platform VNW Engineer",
+                    locations="Cần Thơ",
+                    is_closed=0,
+                ),
+                vec,
+                "vnw",
+            ),
+            (
+                _make_job_dict(
+                    seeded_ids[1],
+                    source="itviec",
+                    title="QA Platform ITviec Engineer",
+                    locations="Cần Thơ",
+                    is_closed=0,
+                ),
+                vec,
+                "itv",
+            ),
+            (
+                _make_job_dict(
+                    seeded_ids[2],
+                    source="topcv",
+                    title="QA Platform TopCV Engineer",
+                    locations="Cần Thơ",
+                    is_closed=0,
+                ),
+                vec,
+                "tcv",
+            ),
+        ]
+        assert storage.save_batch(records) == 3
+
+        # 1. platforms=["all"] returns all 3 platforms
+        all_res = storage.query_knn_cosine(
+            query_vector=vec,
+            top_k=10,
+            locations=["Cần Thơ"],
+            platforms=["all"],
+            status="RECRUITING",
+        )
+        all_ids = {r["id"] for r in all_res}
+        assert set(seeded_ids).issubset(all_ids)
+        assert {"vietnamworks", "itviec", "topcv"}.issubset({r["source"] for r in all_res})
+
+        # 2. platforms=["all", "itviec"] returns all 3 platforms
+        all_plus_res = storage.query_knn_cosine(
+            query_vector=vec,
+            top_k=10,
+            locations=["Cần Thơ"],
+            platforms=["all", "itviec"],
+            status="RECRUITING",
+        )
+        all_plus_ids = {r["id"] for r in all_plus_res}
+        assert set(seeded_ids).issubset(all_plus_ids)
+        assert {"vietnamworks", "itviec", "topcv"}.issubset({r["source"] for r in all_plus_res})
+
+        # 3. platforms=["vietnamworks", "itviec"] returns ONLY those 2 and excludes topcv
+        multi_res = storage.query_knn_cosine(
+            query_vector=vec,
+            top_k=10,
+            locations=["Cần Thơ"],
+            platforms=["vietnamworks", "itviec"],
+            status="RECRUITING",
+        )
+        multi_ids = {r["id"] for r in multi_res}
+        assert seeded_ids[0] in multi_ids
+        assert seeded_ids[1] in multi_ids
+        assert seeded_ids[2] not in multi_ids
+        assert {r["source"] for r in multi_res}.issubset({"vietnamworks", "itviec"})
+    finally:
+        with storage._get_connection(register_vec=False, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM jobs WHERE id = ANY(%s);", (seeded_ids,))
