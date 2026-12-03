@@ -134,6 +134,7 @@ def _sample_candidates():
         {
             "id": "itviec:101",
             "source": "itviec",
+            "url": "https://itviec.com/it-jobs/senior-python-backend-101",
             "title": "Senior Python Backend Engineer",
             "company_name": "Alpha Tech",
             "locations": "Hồ Chí Minh",
@@ -151,6 +152,7 @@ def _sample_candidates():
         {
             "id": "topdev:202",
             "source": "topdev",
+            "url": "https://topdev.vn/detail-jobs/junior-data-analyst-202",
             "title": "Junior Data Analyst",
             "company_name": "Beta Data",
             "locations": "Hà Nội",
@@ -173,6 +175,7 @@ def _sample_mixed_candidates():
         {
             "id": "topcv:303",
             "source": "topcv",
+            "url": "https://www.topcv.vn/viec-lam/expired-python-dev/303.html",
             "title": "Expired Python Developer",
             "company_name": "Legacy Corp",
             "locations": "Hồ Chí Minh",
@@ -1029,3 +1032,28 @@ def test_cv_download_cross_user_idor_guard(monkeypatch, tmp_path):
     r_direct = client.get(f"/api/jobs/cvs/{cv_id}")
     assert r_direct.status_code == 200
     assert r_direct.content == cv_bytes
+
+
+def test_job_match_item_includes_url_across_search_and_cv_search(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage(_sample_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(base_dir=tmp_path / "cvs"))
+
+    client = TestClient(app)
+
+    r_get = client.get("/api/jobs/search", params={"q": "Python"})
+    assert r_get.status_code == 200
+    assert r_get.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+
+    r_post = client.post("/api/jobs/search", json={"keyword": "Python"})
+    assert r_post.status_code == 200
+    assert r_post.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume.txt", b"Senior Python FastAPI PostgreSQL Developer 4 years", "text/plain")},
+    )
+    assert r_cv.status_code == 200
+    assert r_cv.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"

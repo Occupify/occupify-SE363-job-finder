@@ -203,6 +203,7 @@ class JobSearchRequest(BaseModel):
 class JobMatchItem(BaseModel):
     job_id: str
     platform: Optional[str] = Field(None, description="Source recruitment platform (e.g. itviec, topcv, vietnamworks)")
+    url: str = Field("", description="Direct link to the job posting")
     title: str
     company: str
     locations: str
@@ -407,6 +408,7 @@ def _build_match_items(candidates: List[Dict[str, Any]], reranked: bool = False)
             JobMatchItem(
                 job_id=str(j.get("id", "")),
                 platform=j.get("source"),
+                url=str(j.get("url") or ""),
                 title=str(j.get("title", "")),
                 company=str(j.get("company_name", "")),
                 locations=str(j.get("locations", "")),
