@@ -14,6 +14,10 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: cd-job-finder
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
@@ -28,7 +32,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: docker/setup-buildx-action@v3
+      - name: Normalize GHCR image name to lowercase
+        run: echo "IMAGE_NAME_LOWER=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
+
+      - name: Set up QEMU for multi-arch builds
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -37,39 +48,47 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push container image
+      - name: Build and push multi-arch container image
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: ${{ vars.TARGET_PLATFORMS || 'linux/arm64,linux/amd64' }}
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Container import smoke check
         run: |
-          docker run --rm ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }} \
-            python -c "import services.api_serving, streaming.job_consumer; print('Image smoke OK')"
+          set -euo pipefail
+          docker run --rm "${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}:sha-${{ github.sha }}" \
+            python -c "import services.api_serving, crawler.run_crawler, services.storage.cv_storage; print('Image smoke OK')"
 
   deploy:
-    name: Deploy to Target Host
+    name: Deploy to oracle_1 via GitOps
     needs: build-and-push
-    if: ${{ always() && (needs.build-and-push.result == 'success' || inputs.rollback_tag != '') && (vars.ENABLE_DEPLOY == 'true' || inputs.rollback_tag != '') }}
+    if: ${{ always() && (needs.build-and-push.result == 'success' || inputs.rollback_tag != '') }}
     runs-on: ubuntu-latest
-    environment: production
     steps:
       - name: Resolve target image tag
         id: tag
         run: |
+          set -euo pipefail
+          echo "IMAGE_NAME_LOWER=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
           if [ -n "${{ inputs.rollback_tag }}" ]; then
-            echo "target=${{ inputs.rollback_tag }}" >> "$GITHUB_OUTPUT"
+            TARGET_TAG="${{ inputs.rollback_tag }}"
           else
-            echo "target=${{ needs.build-and-push.outputs.image_tag }}" >> "$GITHUB_OUTPUT"
+            TARGET_TAG="${{ needs.build-and-push.outputs.image_tag }}"
           fi
+          if ! printf '%s' "$TARGET_TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "Invalid target image tag: $TARGET_TAG" >&2
+            exit 1
+          fi
+          echo "target=$TARGET_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy via SSH & verify /health
+      - name: Deploy via SSH to oracle_1 & verify /health through Nginx
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -77,25 +96,99 @@ jobs:
           BASTION_HOST: ${{ secrets.BASTION_HOST }}
           BASTION_USER: ${{ secrets.BASTION_USER }}
           BASTION_KEY: ${{ secrets.BASTION_SSH_KEY }}
-          TARGET_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.target }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}
+          GHCR_USER: ${{ secrets.GHCR_USER || github.actor }}
+          GITOPS_PAT: ${{ secrets.GITOPS_PAT }}
+          GITOPS_REPO: ${{ vars.GITOPS_REPO || 'https://github.com/Occupify/occupify-gitops.git' }}
+          TARGET_TAG: ${{ steps.tag.outputs.target }}
         run: |
-          mkdir -p ~/.ssh
-          echo "$DEPLOY_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
+          set -euo pipefail
 
-          SSH_CMD="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new"
-          if [ -n "$BASTION_HOST" ] && [ -n "$BASTION_KEY" ]; then
-            echo "$BASTION_KEY" > ~/.ssh/bastion_key
-            chmod 600 ~/.ssh/bastion_key
-            BASTION_USER_VAL=${BASTION_USER:-ubuntu}
-            SSH_CMD="$SSH_CMD -o ProxyCommand=\"ssh -i ~/.ssh/bastion_key -o StrictHostKeyChecking=accept-new -W %h:%p $BASTION_USER_VAL@$BASTION_HOST\""
+          if [ -z "${DEPLOY_HOST:-}" ] || [ -z "${DEPLOY_USER:-}" ] || [ -z "${DEPLOY_KEY:-}" ]; then
+            echo "Missing required DEPLOY_HOST, DEPLOY_USER, or DEPLOY_SSH_KEY secrets" >&2
+            exit 1
           fi
 
-          $SSH_CMD "$DEPLOY_USER@$DEPLOY_HOST" "
-            docker pull $TARGET_IMAGE && \
-            docker rm -f occupify-api || true && \
-            docker run -d --name occupify-api --restart unless-stopped \
-              -p 8000:8000 --env-file /opt/occupify/.env $TARGET_IMAGE && \
-            for i in \$(seq 1 30); do curl -sf http://127.0.0.1:8000/health && exit 0; sleep 2; done; \
-            echo 'Healthcheck failed — re-run CD workflow_dispatch with previous rollback_tag' && exit 1
-          "
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          SSH_OPTS=(
+            -i ~/.ssh/deploy_key
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=accept-new
+            -o ConnectTimeout=15
+          )
+          if [ -n "${BASTION_HOST:-}" ] && [ -n "${BASTION_KEY:-}" ]; then
+            printf '%s\n' "$BASTION_KEY" > ~/.ssh/bastion_key
+            chmod 600 ~/.ssh/bastion_key
+            BASTION_USER_VAL="${BASTION_USER:-ubuntu}"
+            SSH_OPTS+=(-o "ProxyCommand=ssh -i ~/.ssh/bastion_key -o StrictHostKeyChecking=accept-new -W %h:%p ${BASTION_USER_VAL}@${BASTION_HOST}")
+          fi
+
+          {
+            printf 'export TARGET_TAG=%q\n' "$TARGET_TAG"
+            printf 'export GITOPS_REPO=%q\n' "$GITOPS_REPO"
+            printf 'export GITOPS_PAT=%q\n' "${GITOPS_PAT:-}"
+            printf 'export GHCR_TOKEN=%q\n' "${GHCR_TOKEN:-}"
+            printf 'export GHCR_USER=%q\n' "${GHCR_USER:-occupify}"
+            cat <<'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          GITOPS_DIR="$HOME/gitops"
+          GIT_AUTH_ARGS=()
+          if [ -n "${GITOPS_PAT:-}" ]; then
+            AUTH_B64=$(printf 'x-access-token:%s' "$GITOPS_PAT" | base64 | tr -d '\n')
+            GIT_AUTH_ARGS=(-c "http.extraHeader=Authorization: Basic ${AUTH_B64}")
+          fi
+
+          if [ -d "$GITOPS_DIR/.git" ]; then
+            echo ">> Updating existing GitOps repository at $GITOPS_DIR..."
+            git "${GIT_AUTH_ARGS[@]}" -C "$GITOPS_DIR" pull --ff-only
+          else
+            echo ">> Cloning GitOps repository into $GITOPS_DIR..."
+            git "${GIT_AUTH_ARGS[@]}" clone "$GITOPS_REPO" "$GITOPS_DIR"
+          fi
+
+          if [ -n "${GHCR_TOKEN:-}" ]; then
+            echo ">> Logging into ghcr.io via sudo podman..."
+            printf '%s' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${GHCR_USER:-occupify}" --password-stdin
+          fi
+
+          echo ">> Deploying Job Finder stack (JOB_FINDER_TAG=$TARGET_TAG)..."
+          cd "$GITOPS_DIR"
+          JOB_FINDER_TAG="$TARGET_TAG" make job-finder
+
+          echo ">> Polling http://127.0.0.1/health via Nginx (up to 180s)..."
+          HEALTH_OK=0
+          LAST_HTTP=""
+          LAST_BODY=""
+          for i in $(seq 1 90); do
+            RESP=$(curl -sS --max-time 5 -w "\n%{http_code}" http://127.0.0.1/health 2>/dev/null || true)
+            LAST_HTTP=$(printf '%s' "$RESP" | tail -n1)
+            LAST_BODY=$(printf '%s' "$RESP" | sed '$d')
+            if [ "$LAST_HTTP" = "200" ] && printf '%s' "$LAST_BODY" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+              echo ">> Healthcheck passed on attempt $i/90: $LAST_BODY"
+              HEALTH_OK=1
+              break
+            fi
+            sleep 2
+          done
+
+          echo ">> Container status:"
+          sudo podman ps --filter name=occupify-job-finder
+
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "ERROR: Healthcheck failed after 180s (last HTTP=$LAST_HTTP, body=$LAST_BODY)" >&2
+            echo "Re-run CD workflow_dispatch with previous rollback_tag to recover." >&2
+            sudo podman logs --tail=50 occupify-job-finder-api || true
+            sudo podman logs --tail=30 occupify-job-finder-nginx || true
+            exit 1
+          fi
+          REMOTE_SCRIPT
+          } | ssh "${SSH_OPTS[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" 'bash -s'
+
+      - name: Clean up temporary SSH keys
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/bastion_key

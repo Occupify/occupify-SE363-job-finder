@@ -7,6 +7,9 @@ Stores directly into PostgreSQL with pgvector (zero intermediate SQLite data lak
 import sys
 import os
 import signal
+import threading
+import time
+import uuid
 import argparse
 import logging
 from pathlib import Path
@@ -32,6 +35,9 @@ from crawler.config import (
     DEFAULT_DELAY_MIN,
     DEFAULT_DELAY_MAX,
     DEFAULT_DB_PATH,
+    DEFAULT_MAX_SAFETY_PAGES,
+    EXPIRED_RETENTION_DAYS,
+    CRAWLER_SCHEDULE_TIME,
 )
 from crawler.crawlers import (
     BaseCrawler,
@@ -54,6 +60,7 @@ from crawler.storage.redis_dedup import RedisDeduplicator
 from crawler.storage.exporter import DataExporter
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 
 def setup_logger(verbose: bool = False):
@@ -108,8 +115,19 @@ def show_stats(db_storage: Any, redis_dedup: Optional[RedisDeduplicator] = None)
         console.print(f"[bold cyan]⚡ Redis Dedup Cache:[/bold cyan] {redis_dedup.count()} tracked job IDs\n")
 
 
-def handle_crawl(args):
+def handle_crawl(args, stop_event: Optional[threading.Event] = None):
     setup_logger(args.verbose)
+    run_id = uuid.uuid4().hex[:12]
+    entry_point = "scheduler" if stop_event is not None else "cli"
+    cycle_start = time.time()
+    logger.info(
+        "event=crawl_cycle_started run_id=%s entry_point=%s source=%s max_age_days=%s close_within_days=%s",
+        run_id,
+        entry_point,
+        args.source,
+        args.max_age_days,
+        getattr(args, "close_within_days", None),
+    )
 
     # 1. Initialize Primary Database Storage (PostgreSQL + pgvector by default)
     if args.sqlite:
@@ -141,7 +159,40 @@ def handle_crawl(args):
         except Exception as e:
             console.print(f"[bold red]❌ Failed to connect to PostgreSQL: {e}[/bold red]")
             console.print("[yellow]Hint: Ensure your PostgreSQL container is running (e.g. 'podman start occupify-pgvector')[/yellow]")
+            if stop_event is not None:
+                raise RuntimeError(f"Failed to connect to PostgreSQL: {e}") from e
             sys.exit(1)
+
+        # Pre-crawl expired-job maintenance sweep and retention pruning
+        retention_days = getattr(args, "expired_retention_days", EXPIRED_RETENTION_DAYS)
+        try:
+            marked = db_storage.mark_expired_jobs() if hasattr(db_storage, "mark_expired_jobs") else 0
+            pruned = (
+                db_storage.prune_expired_jobs(older_than_days=retention_days)
+                if hasattr(db_storage, "prune_expired_jobs")
+                else 0
+            )
+            logger.info(
+                "event=expired_maintenance_completed run_id=%s entry_point=%s marked_expired=%d pruned_expired=%d retention_days=%d",
+                run_id,
+                entry_point,
+                marked,
+                pruned,
+                retention_days,
+            )
+            console.print(
+                f"[bold cyan]🧹 Expired-job maintenance:[/bold cyan] marked={marked} expired, pruned={pruned} (>{retention_days}d)"
+            )
+        except Exception as maint_err:
+            logger.warning(
+                "event=expired_maintenance_failed run_id=%s entry_point=%s error=%s",
+                run_id,
+                entry_point,
+                maint_err,
+            )
+            console.print(
+                f"[yellow]⚠️ Warning: Expired-job maintenance failed ({maint_err}). Continuing crawl.[/yellow]"
+            )
 
     state_manager = StateManager()
 
@@ -207,107 +258,165 @@ def handle_crawl(args):
     total_new = 0
     stop_requested = False
 
+    def _should_stop() -> bool:
+        return stop_requested or (stop_event is not None and stop_event.is_set())
+
     def sigint_handler(sig, frame):
         nonlocal stop_requested
         stop_requested = True
 
-    signal.signal(signal.SIGINT, sigint_handler)
+    installed_sigint = False
+    prev_sigint_handler = None
+    if stop_event is None and threading.current_thread() is threading.main_thread():
+        prev_sigint_handler = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, sigint_handler)
+        installed_sigint = True
 
-    for src_name in targets:
-        if stop_requested:
-            break
-        crawler_cls = sources_map[src_name]
-        crawler = crawler_cls(
-            delay_min=args.delay_min,
-            delay_max=args.delay_max,
-            redis_dedup=redis_dedup,
-        )
+    try:
+        for src_name in targets:
+            if _should_stop():
+                break
+            platform_start = time.time()
+            crawler_cls = sources_map[src_name]
+            crawler = crawler_cls(
+                delay_min=args.delay_min,
+                delay_max=args.delay_max,
+                redis_dedup=redis_dedup,
+            )
 
-        default_start = 0 if src_name == "vietnamworks" else 1
-        start_page = state_manager.get_resume_page(src_name, default=default_start) if args.resume else default_start
-        existing_ids = db_storage.get_existing_ids(source=src_name) if args.skip_existing else set()
+            default_start = 0 if src_name == "vietnamworks" else 1
+            start_page = state_manager.get_resume_page(src_name, default=default_start) if args.resume else default_start
+            existing_ids = db_storage.get_existing_ids(source=src_name) if args.skip_existing else set()
 
-        console.print(f"\n[bold blue]=== Crawling {src_name.upper()} (Start: Page {start_page}, In DB: {len(existing_ids)}) ===[/bold blue]")
+            logger.info(
+                "event=platform_crawl_started run_id=%s entry_point=%s platform=%s start_page=%d existing_count=%d",
+                run_id,
+                entry_point,
+                src_name,
+                start_page,
+                len(existing_ids),
+            )
+            console.print(f"\n[bold blue]=== Crawling {src_name.upper()} (Start: Page {start_page}, In DB: {len(existing_ids)}) ===[/bold blue]")
 
-        effective_limit = args.limit if (args.limit and args.limit > 0) else None
-        count = 0
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("Jobs: [bold green]{task.completed}[/bold green]"),
-            TimeElapsedColumn(),
-            console=console,
-        ) as progress:
-            task = progress.add_task(f"[cyan]Streaming from {src_name}...", total=effective_limit)
+            effective_limit = args.limit if (args.limit and args.limit > 0) else None
+            count = 0
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TextColumn("Jobs: [bold green]{task.completed}[/bold green]"),
+                TimeElapsedColumn(),
+                console=console,
+            ) as progress:
+                task = progress.add_task(f"[cyan]Streaming from {src_name}...", total=effective_limit)
 
-            def make_page_callback(sname):
-                def on_page(page_num):
-                    state_manager.save_checkpoint(sname, page_num, crawled_count=0, status="running")
-                return on_page
+                def make_page_callback(sname):
+                    def on_page(page_num):
+                        state_manager.save_checkpoint(sname, page_num, crawled_count=0, status="running")
+                    return on_page
 
-            crawl_kwargs = {
-                "limit": effective_limit,
-                "max_pages": args.max_pages,
-                "start_page": start_page,
-                "existing_ids": existing_ids,
-                "on_page_start": make_page_callback(src_name),
-                "max_age_days": args.max_age_days,
-                "close_within_days": getattr(args, "close_within_days", 7),
-            }
-            if src_name in ["indeed", "itviec", "topcv"] and args.role:
-                crawl_kwargs["domain"] = args.role
+                crawl_kwargs = {
+                    "limit": effective_limit,
+                    "max_pages": args.max_pages,
+                    "start_page": start_page,
+                    "existing_ids": existing_ids,
+                    "on_page_start": make_page_callback(src_name),
+                    "max_age_days": args.max_age_days,
+                    "close_within_days": getattr(args, "close_within_days", None),
+                    "max_safety_pages": getattr(args, "max_safety_pages", DEFAULT_MAX_SAFETY_PAGES),
+                }
+                if src_name in ["indeed", "itviec", "topcv"] and args.role:
+                    crawl_kwargs["domain"] = args.role
 
-            batch_buffer = []
-            batch_size = 32
+                batch_buffer = []
+                batch_size = 32
 
-            def _flush_crawl_batch():
-                if not batch_buffer:
-                    return
-                if args.sqlite:
-                    for item in batch_buffer:
-                        db_storage.save_job(item)
-                else:
-                    db_storage.save_jobs(batch_buffer, embed=(embedder is not None), embedder=embedder)
-                if kafka_producer is not None:
-                    for item in batch_buffer:
-                        try:
-                            fut = kafka_producer.send("job-posting-stream", key=item.id, value=item.to_flat_dict())
-                            if hasattr(fut, "get"):
-                                fut.get(timeout=10)
-                        except Exception as ke:
-                            logging.getLogger(__name__).warning(f"Failed to emit job {item.id} to Kafka: {ke}")
-                batch_buffer.clear()
+                def _flush_crawl_batch():
+                    if not batch_buffer:
+                        return
+                    if args.sqlite:
+                        for item in batch_buffer:
+                            db_storage.save_job(item)
+                    else:
+                        db_storage.save_jobs(batch_buffer, embed=(embedder is not None), embedder=embedder)
+                    if kafka_producer is not None:
+                        for item in batch_buffer:
+                            try:
+                                fut = kafka_producer.send("job-posting-stream", key=item.id, value=item.to_flat_dict())
+                                if hasattr(fut, "get"):
+                                    fut.get(timeout=10)
+                            except Exception as ke:
+                                logger.warning(f"Failed to emit job {item.id} to Kafka: {ke}")
+                    batch_buffer.clear()
 
-            try:
-                for job in crawler.crawl(**crawl_kwargs):
-                    if stop_requested:
-                        break
-                    # Dedicated inline text logging per crawler
-                    crawler.log_success(job, elapsed_ms=getattr(crawler, "last_latency_ms", 0.0))
-                    batch_buffer.append(job)
-                    if len(batch_buffer) >= batch_size:
+                try:
+                    for job in crawler.crawl(**crawl_kwargs):
+                        if _should_stop():
+                            break
+                        # Dedicated inline text logging per crawler
+                        crawler.log_success(job, elapsed_ms=getattr(crawler, "last_latency_ms", 0.0))
+                        batch_buffer.append(job)
+                        if len(batch_buffer) >= batch_size:
+                            _flush_crawl_batch()
+                        count += 1
+                        total_new += 1
+                        progress.advance(task, 1)
+
+                        if effective_limit and count >= effective_limit:
+                            break
+                    _flush_crawl_batch()
+                except Exception as e:
+                    try:
                         _flush_crawl_batch()
-                    count += 1
-                    total_new += 1
-                    progress.advance(task, 1)
+                    except Exception as flush_exc:
+                        logger.warning(
+                            "event=platform_flush_failed run_id=%s entry_point=%s platform=%s error=%s",
+                            run_id,
+                            entry_point,
+                            src_name,
+                            flush_exc,
+                        )
+                        batch_buffer.clear()
+                    platform_ms = int((time.time() - platform_start) * 1000)
+                    logger.error(
+                        "event=platform_crawl_failed run_id=%s entry_point=%s platform=%s new_jobs=%d duration_ms=%d error=%s",
+                        run_id,
+                        entry_point,
+                        src_name,
+                        count,
+                        platform_ms,
+                        e,
+                        exc_info=True,
+                    )
+                    console.print(f"[bold red]❌ Error during {src_name} crawl: {e}[/bold red]")
+                    state_manager.save_checkpoint(src_name, getattr(crawler, "current_page", start_page), crawled_count=count, status="failed")
+                    continue
 
-                    if effective_limit and count >= effective_limit:
-                        break
-                _flush_crawl_batch()
-            except Exception as e:
-                _flush_crawl_batch()
-                console.print(f"[bold red]❌ Error during {src_name} crawl: {e}[/bold red]")
-                logging.exception(e)
-                state_manager.save_checkpoint(src_name, getattr(crawler, "current_page", start_page), crawled_count=count, status="failed")
-                continue
+            if _should_stop():
+                logger.info(
+                    "event=crawl_cycle_interrupted run_id=%s entry_point=%s platform=%s new_jobs=%d",
+                    run_id,
+                    entry_point,
+                    src_name,
+                    total_new,
+                )
+                console.print("\n[bold yellow]⚠️ Crawl interrupted! Saved progress cleanly.[/bold yellow]")
+                break
 
-        if stop_requested:
-            console.print("\n[bold yellow]⚠️ Crawl interrupted by user! Saved progress cleanly.[/bold yellow]")
-            break
-
-        state_manager.mark_completed(src_name)
-        console.print(f"[green]✓ Completed {src_name}:[/green] {count} new active jobs processed directly into database.")
+            state_manager.mark_completed(src_name)
+            platform_ms = int((time.time() - platform_start) * 1000)
+            logger.info(
+                "event=platform_crawl_completed run_id=%s entry_point=%s platform=%s new_jobs=%d duration_ms=%d",
+                run_id,
+                entry_point,
+                src_name,
+                count,
+                platform_ms,
+            )
+            console.print(f"[green]✓ Completed {src_name}:[/green] {count} new active jobs processed directly into database.")
+    finally:
+        if installed_sigint:
+            signal.signal(signal.SIGINT, prev_sigint_handler)
 
     state_manager.save()
     if kafka_producer is not None:
@@ -315,7 +424,16 @@ def handle_crawl(args):
             kafka_producer.flush()
             kafka_producer.close()
         except Exception as ke:
-            logging.getLogger(__name__).warning(f"Error closing Kafka producer: {ke}")
+            logger.warning(f"Error closing Kafka producer: {ke}")
+
+    total_ms = int((time.time() - cycle_start) * 1000)
+    logger.info(
+        "event=crawl_cycle_completed run_id=%s entry_point=%s total_new=%d duration_ms=%d",
+        run_id,
+        entry_point,
+        total_new,
+        total_ms,
+    )
     console.print(f"\n[bold green]🎉 Crawl finished! Total new jobs processed into database: {total_new}[/bold green]\n")
     show_stats(db_storage, redis_dedup)
 
@@ -324,7 +442,7 @@ def handle_crawl(args):
         from crawler.storage.crawler_metrics import CrawlerMetricsCollector
         CrawlerMetricsCollector().print_leaderboard()
     except Exception as e:
-        logging.getLogger(__name__).warning(f"Failed to display metrics leaderboard: {e}")
+        logger.warning(f"Failed to display metrics leaderboard: {e}")
 
 
 def handle_stats(args):
@@ -426,8 +544,10 @@ def main():
     crawl_parser.add_argument("--role", type=str, default=None, help="Filter by role category (e.g. software, ai, data, devops_cloud, project)")
     crawl_parser.add_argument("--limit", type=int, default=None, help="Max jobs to crawl per platform (default: None, crawl all jobs)")
     crawl_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
+    crawl_parser.add_argument("--max-safety-pages", type=int, default=DEFAULT_MAX_SAFETY_PAGES, help=f"Hard safety ceiling on pages per platform (default: {DEFAULT_MAX_SAFETY_PAGES})")
     crawl_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
-    crawl_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
+    crawl_parser.add_argument("--close-within-days", type=int, default=None, help="Optional: only keep jobs closing within N days; omit to keep all active jobs up to max-age-days")
+    crawl_parser.add_argument("--expired-retention-days", type=int, default=EXPIRED_RETENTION_DAYS, help=f"Prune expired jobs older than N days (default: {EXPIRED_RETENTION_DAYS})")
     crawl_parser.add_argument("--kafka", action="store_true", default=False, help="Emit crawled jobs to Kafka topic job-posting-stream")
     crawl_parser.add_argument("--kafka-bootstrap", type=str, default="localhost:9092", help="Kafka bootstrap servers")
     crawl_parser.add_argument("--delay-min", type=float, default=DEFAULT_DELAY_MIN, help="Minimum request delay in seconds")
@@ -480,15 +600,17 @@ def main():
 
     # Subcommand: schedule (daily automated crawl)
     sched_parser = subparsers.add_parser("schedule", help="Run automated daily crawler on a schedule")
-    sched_parser.add_argument("--time", type=str, default="08:00", help="Daily execution time in 24h HH:MM (default: 08:00)")
+    sched_parser.add_argument("--time", type=str, default=CRAWLER_SCHEDULE_TIME, help=f"Daily execution time in 24h HH:MM (default: {CRAWLER_SCHEDULE_TIME})")
     sched_parser.add_argument("--interval-hours", type=float, default=None, help="Alternative fixed interval in hours (e.g. 24)")
     sched_parser.add_argument("--run-now", action="store_true", default=False, help="Execute an immediate crawl on start before scheduled wait")
     sched_parser.add_argument("--source", type=str, default="all", help="Platform to crawl")
     sched_parser.add_argument("--role", type=str, default=None, help="Filter by role category")
     sched_parser.add_argument("--limit", type=int, default=None, help="Max jobs to crawl per platform (default: None, crawl all jobs)")
     sched_parser.add_argument("--max-pages", type=int, default=None, help="Max pages per platform")
+    sched_parser.add_argument("--max-safety-pages", type=int, default=DEFAULT_MAX_SAFETY_PAGES, help=f"Hard safety ceiling on pages per platform (default: {DEFAULT_MAX_SAFETY_PAGES})")
     sched_parser.add_argument("--max-age-days", type=int, default=30, help="Drop jobs older than this number of days (default: 30)")
-    sched_parser.add_argument("--close-within-days", type=int, default=7, help="Only keep jobs closing within N days from now (default: 7)")
+    sched_parser.add_argument("--close-within-days", type=int, default=None, help="Optional: only keep jobs closing within N days; omit to keep all active jobs up to max-age-days")
+    sched_parser.add_argument("--expired-retention-days", type=int, default=EXPIRED_RETENTION_DAYS, help=f"Prune expired jobs older than N days (default: {EXPIRED_RETENTION_DAYS})")
     sched_parser.add_argument("--kafka", action="store_true", default=False, help="Emit crawled jobs to Kafka topic")
     sched_parser.add_argument("--kafka-bootstrap", type=str, default="localhost:9092", help="Kafka bootstrap servers")
     sched_parser.add_argument("--delay-min", type=float, default=DEFAULT_DELAY_MIN, help="Minimum request delay")
@@ -514,15 +636,17 @@ def main():
         setup_logger(args.verbose)
         from crawler.scheduler import DailyCrawlerScheduler
 
-        def _job():
-            handle_crawl(args)
-
         scheduler = DailyCrawlerScheduler(
-            crawl_fn=_job,
+            crawl_fn=lambda: None,
             run_time=args.time,
             interval_hours=args.interval_hours,
             run_now=args.run_now,
         )
+
+        def _job():
+            handle_crawl(args, stop_event=scheduler.stop_event)
+
+        scheduler.crawl_fn = _job
         console.print("[bold cyan]🗓️  Occupify Daily Crawler Scheduler started.[/bold cyan]")
         if args.interval_hours:
             console.print(f"Interval mode: every [bold green]{args.interval_hours}[/bold green] hours")

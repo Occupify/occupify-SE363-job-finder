@@ -18,6 +18,9 @@ DEFAULT_DELAY_MIN = 1.5
 DEFAULT_DELAY_MAX = 3.0
 DEFAULT_MAX_RETRIES = 4
 DEFAULT_HITS_PER_PAGE = 50
+DEFAULT_MAX_SAFETY_PAGES = int(os.getenv("CRAWLER_MAX_SAFETY_PAGES", "500"))
+EXPIRED_RETENTION_DAYS = int(os.getenv("EXPIRED_RETENTION_DAYS", "30"))
+CRAWLER_SCHEDULE_TIME = os.getenv("CRAWLER_SCHEDULE_TIME", "01:00")
 
 # Modern desktop User-Agents pool for rotation
 USER_AGENTS_POOL = [
@@ -117,5 +120,5 @@ PG_HOST = os.getenv("PG_HOST", "localhost")
 PG_PORT = int(os.getenv("PG_PORT", "5432"))
 PG_DB = os.getenv("PG_DB", "crawljd")
 PG_USER = os.getenv("PG_USER", "crawljd")
-PG_PASSWORD = os.getenv("PG_PASSWORD", "crawljd_secret")
+PG_PASSWORD = os.getenv("PG_PASSWORD", "")
 DEFAULT_EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")

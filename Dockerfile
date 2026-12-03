@@ -2,7 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    CV_STORAGE_DIR=/app/data/cvs
 
 WORKDIR /app
 
@@ -26,8 +27,8 @@ COPY data/mappings/ ./data/mappings/
 COPY data/sample_jobs.json ./data/sample_jobs.json
 
 RUN useradd --create-home --shell /bin/bash occupify \
-    && mkdir -p /app/logs/crawlers /app/data/raw \
-    && chown -R occupify:occupify /app
+    && mkdir -p /app/logs/crawlers /app/data/raw /app/data/cvs /home/occupify/.cache/huggingface \
+    && chown -R occupify:occupify /app /home/occupify/.cache
 
 USER occupify
 

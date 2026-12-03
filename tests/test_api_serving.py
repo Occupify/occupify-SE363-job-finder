@@ -1,4 +1,6 @@
+import hashlib
 import io
+from datetime import datetime, timezone
 import docx
 import psycopg
 import pytest
@@ -15,6 +17,8 @@ from services.api_serving import (
     compute_rule_score,
     JobSearchRequest,
 )
+from services.storage.cv_storage import CVFileStorage
+from services.storage.pgvector_storage import normalize_job_status
 
 
 def test_parse_min_exp():
@@ -140,6 +144,8 @@ def _sample_candidates():
             "salary_min": 35000000.0,
             "salary_max": 50000000.0,
             "experience": "3 năm",
+            "is_closed": 0,
+            "expired_date": "2026-12-31",
             "similarity": 0.89,
         },
         {
@@ -155,8 +161,32 @@ def _sample_candidates():
             "salary_min": 15000000.0,
             "salary_max": 20000000.0,
             "experience": "1 year",
+            "is_closed": 0,
+            "expired_date": "2026-11-30",
             "similarity": 0.65,
         },
+    ]
+
+
+def _sample_mixed_candidates():
+    return _sample_candidates() + [
+        {
+            "id": "topcv:303",
+            "source": "topcv",
+            "title": "Expired Python Developer",
+            "company_name": "Legacy Corp",
+            "locations": "Hồ Chí Minh",
+            "job_level": "Middle",
+            "role_category": "software",
+            "skills": "Python, Django",
+            "salary_raw": "25 - 35 triệu",
+            "salary_min": 25000000.0,
+            "salary_max": 35000000.0,
+            "experience": "2 năm",
+            "is_closed": 1,
+            "expired_date": "2025-01-15",
+            "similarity": 0.92,
+        }
     ]
 
 
@@ -168,10 +198,14 @@ class _FakeEmbedder:
 
 
 class _FakeStorage:
-    def __init__(self, rows=None, error=None):
+    def __init__(self, rows=None, error=None, upsert_error=None, cv_save_error=None):
         self.rows = rows if rows is not None else _sample_candidates()
         self.error = error
+        self.upsert_error = upsert_error
+        self.cv_save_error = cv_save_error
         self.last_kwargs = None
+        self.upserted_users = []
+        self.saved_cvs = {}
 
     def count(self):
         return len(self.rows)
@@ -180,7 +214,50 @@ class _FakeStorage:
         self.last_kwargs = kwargs
         if self.error is not None:
             raise self.error
-        return list(self.rows)
+        status = normalize_job_status(kwargs.get("status", "RECRUITING"))
+        filtered = []
+        for row in self.rows:
+            is_closed = int(row.get("is_closed", 0))
+            if status == "RECRUITING" and is_closed != 0:
+                continue
+            if status == "EXPIRED" and is_closed != 1:
+                continue
+            filtered.append(dict(row))
+        return filtered
+
+    def upsert_user(self, user_id, email=None, role=None):
+        if self.upsert_error is not None:
+            raise self.upsert_error
+        self.upserted_users.append({"user_id": user_id, "email": email, "role": role})
+        return True
+
+    def save_user_cv(self, cv_record):
+        if self.cv_save_error is not None:
+            raise self.cv_save_error
+        record = dict(cv_record)
+        record.setdefault("uploaded_at", "2026-12-03T10:00:00+00:00")
+        self.saved_cvs[record["cv_id"]] = record
+        return record["cv_id"]
+
+    def list_user_cvs(self, user_id, limit=50):
+        matches = [dict(r) for r in self.saved_cvs.values() if r.get("user_id") == user_id]
+        matches.reverse()
+        return matches[:limit]
+
+    def get_user_cv(self, cv_id):
+        rec = self.saved_cvs.get(cv_id)
+        return dict(rec) if rec is not None else None
+
+    def find_user_cv_by_sha256(self, user_id, sha256):
+        matches = [
+            dict(r)
+            for r in self.saved_cvs.values()
+            if r.get("user_id") == user_id and r.get("sha256") == sha256
+        ]
+        return matches[-1] if matches else None
+
+    def count_user_cvs(self, user_id):
+        return sum(1 for r in self.saved_cvs.values() if r.get("user_id") == user_id)
 
 
 class _FakeRanker:
@@ -202,16 +279,19 @@ def test_openapi_routes_only_expose_api_jobs(monkeypatch):
     paths = set(schema["paths"].keys())
     assert "/api/jobs/cv-search" in paths
     assert "/api/jobs/search" in paths
+    assert "/api/jobs/cvs" in paths
+    assert "/api/jobs/cvs/{cv_id}" in paths
     assert "/api/v1/jobs/search" not in paths
     assert "/healthz" not in paths
     assert "/readyz" not in paths
 
 
-def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch):
+def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
     fake_storage = _FakeStorage()
     monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
     monkeypatch.setattr(api_mod, "storage", fake_storage)
     monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
     monkeypatch.setattr(api_mod, "ranker", _FakeRanker())
 
     client = TestClient(app)
@@ -236,6 +316,8 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["ranking_model"] == "xgb_ranker"
+    assert body["status_filter"] == "RECRUITING"
+    assert body["cv_id"] is not None
     assert "Python" in body["extracted_profile"]["skills"]
     assert body["extracted_profile"]["experience_years"] == 4.0
     assert body["target_platforms"] == ["itviec", "topcv"]
@@ -246,6 +328,7 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch):
     assert fake_storage.last_kwargs["platforms"] == ["itviec", "topcv"]
     assert fake_storage.last_kwargs["level"] == "Senior"
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh"]
+    assert fake_storage.last_kwargs["status"] == "RECRUITING"
 
     # Test real .docx upload + cosine_fallback when ranker is None
     monkeypatch.setattr(api_mod, "ranker", None)
@@ -264,10 +347,11 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch):
     assert body_docx["jobs"][0]["job_id"] == "itviec:101"
 
 
-def test_cv_search_validation_413_415_422(monkeypatch):
+def test_cv_search_validation_413_415_422(monkeypatch, tmp_path):
     monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
     monkeypatch.setattr(api_mod, "storage", _FakeStorage())
     monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
     client = TestClient(app)
 
     # 413: > 5 MB
@@ -291,6 +375,7 @@ def test_cv_search_validation_413_415_422(monkeypatch):
 
     r422_ws = client.post("/api/jobs/cv-search", files={"file": ("empty.txt", b"   \n\t ", "text/plain")})
     assert r422_ws.status_code == 422
+    assert list(tmp_path.rglob("*")) == []
 
 
 def test_keyword_and_filter_search_post_and_get(monkeypatch):
@@ -393,3 +478,554 @@ def test_health_rule_score_fallback_and_uninitialized_guards(monkeypatch):
     monkeypatch.setattr(api_mod, "embedder", None)
     assert client.post("/api/jobs/search", json={"keyword": "Python"}).status_code == 503
     assert client.post("/api/jobs/cv-search", files={"file": ("cv.txt", b"Python developer", "text/plain")}).status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# T1-06: Gateway Identity Headers & Auto-Upsert (Open / No Auth)
+# ---------------------------------------------------------------------------
+
+
+def test_gateway_headers_upsert_and_override_user_id(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    headers = {
+        "X-User-Id": "usr-9001",
+        "X-User-Email": "Dev.User@Gmail.com",
+        "X-User-Role": "CANDIDATE",
+    }
+
+    # GET /api/jobs/search
+    r_get = client.get("/api/jobs/search", params={"q": "Python", "user_id": "ignored-body"}, headers=headers)
+    assert r_get.status_code == 200
+    assert r_get.json()["user_id"] == "usr-9001"
+
+    # POST /api/jobs/search
+    r_post = client.post("/api/jobs/search", json={"keyword": "Python", "user_id": "ignored-body"}, headers=headers)
+    assert r_post.status_code == 200
+    assert r_post.json()["user_id"] == "usr-9001"
+
+    # POST /api/jobs/cv-search
+    cv_bytes = b"Senior Python Engineer with 5 years FastAPI PostgreSQL experience in Ho Chi Minh City"
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume.txt", cv_bytes, "text/plain")},
+        data={"user_id": "ignored-form"},
+        headers=headers,
+    )
+    assert r_cv.status_code == 200
+    assert r_cv.json()["user_id"] == "usr-9001"
+
+    # POST /api/v1/jobs/search (legacy route)
+    r_legacy = client.post("/api/v1/jobs/search", json={"keyword": "Python"}, headers=headers)
+    assert r_legacy.status_code == 200
+    assert r_legacy.json()["user_id"] == "usr-9001"
+
+    assert len(fake_storage.upserted_users) == 4
+    for entry in fake_storage.upserted_users:
+        assert entry == {
+            "user_id": "usr-9001",
+            "email": "Dev.User@Gmail.com",
+            "role": "CANDIDATE",
+        }
+
+
+def test_missing_gateway_headers_skips_upsert_and_defaults_to_guest(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    r_get = client.get("/api/jobs/search", params={"q": "Python"})
+    assert r_get.status_code == 200
+    assert r_get.json()["user_id"] == "guest"
+
+    r_post = client.post("/api/jobs/search", json={"keyword": "Python"})
+    assert r_post.status_code == 200
+    assert r_post.json()["user_id"] == "guest"
+
+    r_post_explicit = client.post("/api/jobs/search", json={"keyword": "Python", "user_id": "direct-u1"})
+    assert r_post_explicit.status_code == 200
+    assert r_post_explicit.json()["user_id"] == "direct-u1"
+
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("resume.txt", b"Python FastAPI developer 3 years experience", "text/plain")},
+    )
+    assert r_cv.status_code == 200
+    assert r_cv.json()["user_id"] == "guest"
+
+    assert fake_storage.upserted_users == []
+
+
+def test_gateway_email_only_header_upserts_normalized_email(monkeypatch):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    headers = {"X-User-Email": "  Alice.Dev@Gmail.COM  ", "X-User-Role": "CANDIDATE"}
+
+    # Fallback is guest -> returns normalized email
+    r1 = client.get("/api/jobs/search", params={"q": "Python"}, headers=headers)
+    assert r1.status_code == 200
+    assert r1.json()["user_id"] == "alice.dev@gmail.com"
+
+    # Explicit non-guest fallback -> keeps explicit user_id while still upserting normalized email
+    r2 = client.post("/api/jobs/search", json={"keyword": "Python", "user_id": "custom-42"}, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["user_id"] == "custom-42"
+
+    assert len(fake_storage.upserted_users) == 2
+    assert fake_storage.upserted_users[0] == {
+        "user_id": "alice.dev@gmail.com",
+        "email": "alice.dev@gmail.com",
+        "role": "CANDIDATE",
+    }
+
+
+def test_gateway_user_upsert_failure_is_fail_open(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage(upsert_error=RuntimeError("db lock timeout"))
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    headers = {"X-User-Id": "usr-failopen", "X-User-Email": "failopen@gmail.com"}
+
+    r_get = client.get("/api/jobs/search", params={"q": "Python"}, headers=headers)
+    assert r_get.status_code == 200
+    assert r_get.json()["user_id"] == "usr-failopen"
+
+    r_post = client.post("/api/jobs/search", json={"keyword": "Python"}, headers=headers)
+    assert r_post.status_code == 200
+    assert r_post.json()["user_id"] == "usr-failopen"
+
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv.txt", b"Senior Python FastAPI Backend Developer", "text/plain")},
+        headers=headers,
+    )
+    assert r_cv.status_code == 200
+    assert r_cv.json()["user_id"] == "usr-failopen"
+
+
+# ---------------------------------------------------------------------------
+# T1-06: Job Status Filter (RECRUITING | EXPIRED | ALL) & JobMatchItem fields
+# ---------------------------------------------------------------------------
+
+
+def test_status_filter_recruiting_expired_all_and_match_item_fields(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage(rows=_sample_mixed_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    # Default GET -> RECRUITING only
+    r_def = client.get("/api/jobs/search", params={"q": "Python"})
+    assert r_def.status_code == 200
+    body_def = r_def.json()
+    assert body_def["status_filter"] == "RECRUITING"
+    assert body_def["total_matches"] == 2
+    assert all(j["is_closed"] is False and j["job_status"] == "RECRUITING" for j in body_def["jobs"])
+    assert body_def["jobs"][0]["expired_date"] == "2026-12-31"
+    assert fake_storage.last_kwargs["status"] == "RECRUITING"
+
+    # Case-insensitive EXPIRED on POST
+    r_exp = client.post("/api/jobs/search", json={"keyword": "Python", "status": "expired"})
+    assert r_exp.status_code == 200
+    body_exp = r_exp.json()
+    assert body_exp["status_filter"] == "EXPIRED"
+    assert body_exp["total_matches"] == 1
+    assert body_exp["jobs"][0]["job_id"] == "topcv:303"
+    assert body_exp["jobs"][0]["is_closed"] is True
+    assert body_exp["jobs"][0]["job_status"] == "EXPIRED"
+    assert body_exp["jobs"][0]["expired_date"] == "2025-01-15"
+    assert fake_storage.last_kwargs["status"] == "EXPIRED"
+
+    # ALL on GET
+    r_all = client.get("/api/jobs/search", params={"q": "Python", "status": "all"})
+    assert r_all.status_code == 200
+    body_all = r_all.json()
+    assert body_all["status_filter"] == "ALL"
+    assert body_all["total_matches"] == 3
+    statuses = {j["job_id"]: (j["is_closed"], j["job_status"]) for j in body_all["jobs"]}
+    assert statuses["itviec:101"] == (False, "RECRUITING")
+    assert statuses["topcv:303"] == (True, "EXPIRED")
+
+    # EXPIRED on POST /api/jobs/cv-search
+    r_cv = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv.txt", b"Python developer 3 years Django FastAPI", "text/plain")},
+        data={"status": "  expired  "},
+    )
+    assert r_cv.status_code == 200
+    body_cv = r_cv.json()
+    assert body_cv["status_filter"] == "EXPIRED"
+    assert body_cv["total_matches"] == 1
+    assert body_cv["jobs"][0]["job_status"] == "EXPIRED"
+    assert fake_storage.last_kwargs["status"] == "EXPIRED"
+
+
+def test_status_filter_invalid_returns_422(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage(rows=_sample_mixed_candidates())
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    assert client.get("/api/jobs/search", params={"q": "Python", "status": "INVALID"}).status_code == 422
+    assert client.post("/api/jobs/search", json={"keyword": "Python", "status": "OPEN"}).status_code == 422
+    r_cv_bad = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv.txt", b"Python developer 3 years experience", "text/plain")},
+        data={"status": "INVALID"},
+    )
+    assert r_cv_bad.status_code == 422
+    assert list(tmp_path.rglob("*")) == []
+
+
+# ---------------------------------------------------------------------------
+# T1-07: Mounted Persistent CV Storage & Endpoints (/api/jobs/cvs)
+# ---------------------------------------------------------------------------
+
+
+def test_cv_persistence_list_and_download(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    cv_bytes = (
+        "Nguyen Van A - Senior Python Backend Engineer\n"
+        "Skills: Python, FastAPI, Docker, PostgreSQL\n"
+        "Experience: 5 years building distributed backend systems in Ho Chi Minh City.\n"
+    ).encode("utf-8")
+    expected_sha = hashlib.sha256(cv_bytes).hexdigest()
+
+    headers = {"X-User-Id": "usr-cv-1", "X-User-Email": "cv.user@gmail.com", "X-User-Role": "CANDIDATE"}
+    r_upload = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("CV_Nguyễn.txt", cv_bytes, "text/plain")},
+        headers=headers,
+    )
+    assert r_upload.status_code == 200
+    upload_body = r_upload.json()
+    cv_id = upload_body["cv_id"]
+    assert cv_id is not None
+    assert cv_id in fake_storage.saved_cvs
+
+    # GET /api/jobs/cvs lists the uploaded CV for this user
+    r_list = client.get("/api/jobs/cvs", headers=headers)
+    assert r_list.status_code == 200
+    list_body = r_list.json()
+    assert list_body["user_id"] == "usr-cv-1"
+    assert list_body["total"] == 1
+    item = list_body["cvs"][0]
+    assert item["cv_id"] == cv_id
+    assert item["original_filename"] == "CV_Nguyễn.txt"
+    assert item["sha256"] == expected_sha
+    assert item["file_size"] == len(cv_bytes)
+    assert "Python" in item["skills"]
+
+    # GET /api/jobs/cvs?user_id=other returns empty list
+    r_other = client.get("/api/jobs/cvs", params={"user_id": "other-user"})
+    assert r_other.status_code == 200
+    assert r_other.json()["total"] == 0
+    assert r_other.json()["cvs"] == []
+
+    # GET /api/jobs/cvs/{cv_id} returns exact bytes + safe Content-Disposition
+    r_dl = client.get(f"/api/jobs/cvs/{cv_id}")
+    assert r_dl.status_code == 200
+    assert r_dl.content == cv_bytes
+    assert r_dl.headers["content-type"].startswith("text/plain")
+    disp = r_dl.headers["content-disposition"]
+    assert disp.startswith('attachment; filename="')
+    assert "UTF-8''" in disp
+
+    # Unknown cv_id -> 404
+    r_404 = client.get("/api/jobs/cvs/does-not-exist")
+    assert r_404.status_code == 404
+
+
+def test_cv_download_missing_file_404_path_traversal_400_and_header_sanitization(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    client = TestClient(app)
+
+    # Record pointing to missing file -> 404
+    fake_storage.saved_cvs["missing-file"] = {
+        "cv_id": "missing-file",
+        "user_id": "u1",
+        "original_filename": "gone.txt",
+        "stored_path": "u1/nonexistent.txt",
+        "content_type": "text/plain",
+        "file_size": 10,
+        "sha256": "0" * 64,
+    }
+    assert client.get("/api/jobs/cvs/missing-file").status_code == 404
+
+    # Record with path traversal in stored_path -> 400
+    fake_storage.saved_cvs["evil-path"] = {
+        "cv_id": "evil-path",
+        "user_id": "u1",
+        "original_filename": "passwd.txt",
+        "stored_path": "../../etc/passwd",
+        "content_type": "text/plain",
+        "file_size": 10,
+        "sha256": "0" * 64,
+    }
+    assert client.get("/api/jobs/cvs/evil-path").status_code == 400
+
+    # Record with header-injection characters in original_filename -> sanitized Content-Disposition
+    saved = cv_store.save_cv(b"hello cv content", "u1", "safe.txt", "text/plain")
+    fake_storage.saved_cvs[saved["cv_id"]] = {
+        **saved,
+        "original_filename": 'evil"\r\nX-Injected: yes/../../report.txt',
+    }
+    r_san = client.get(f"/api/jobs/cvs/{saved['cv_id']}")
+    assert r_san.status_code == 200
+    assert r_san.content == b"hello cv content"
+    disp = r_san.headers["content-disposition"]
+    assert "\r" not in disp and "\n" not in disp
+    assert "X-Injected" not in disp
+    assert disp == 'attachment; filename="report.txt"'
+
+
+def test_cv_persistence_failure_is_fail_open_and_cleans_orphan(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage(cv_save_error=RuntimeError("db write failed"))
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    r = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv.txt", b"Senior Python Backend Engineer with FastAPI and Docker", "text/plain")},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["cv_id"] is None
+    assert body["total_matches"] == 2
+    # Orphaned file should have been cleaned up after DB metadata failure
+    saved_files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert saved_files == []
+
+
+def test_cv_endpoints_postgres_row_shapes_unicode_filename_and_503_guards(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    client = TestClient(app)
+
+    # Simulate real PostgreSQL row shape: comma-separated skills string + datetime uploaded_at
+    # and pure non-ASCII stem filename
+    saved = cv_store.save_cv(b"unicode cv bytes", "u-pg", "Đỗ.txt", "text/plain")
+    fake_storage.saved_cvs[saved["cv_id"]] = {
+        **saved,
+        "original_filename": "Đỗ.txt",
+        "skills": "Python, PostgreSQL, Docker",
+        "uploaded_at": datetime(2026, 12, 3, 10, 30, 0, tzinfo=timezone.utc),
+    }
+
+    r_list = client.get("/api/jobs/cvs", params={"user_id": "u-pg"})
+    assert r_list.status_code == 200
+    body = r_list.json()
+    assert body["total"] == 1
+    assert body["cvs"][0]["skills"] == ["Python", "PostgreSQL", "Docker"]
+    assert body["cvs"][0]["uploaded_at"] == "2026-12-03T10:30:00+00:00"
+
+    r_dl = client.get(f"/api/jobs/cvs/{saved['cv_id']}")
+    assert r_dl.status_code == 200
+    assert r_dl.content == b"unicode cv bytes"
+    assert r_dl.headers["content-disposition"].startswith('attachment; filename="cv.txt"; filename*=UTF-8\'\'')
+
+    # Email-only gateway header fail-open
+    monkeypatch.setattr(api_mod, "storage", _FakeStorage(upsert_error=RuntimeError("upsert boom")))
+    r_em = client.get("/api/jobs/search", params={"q": "Python"}, headers={"X-User-Email": "fail@gmail.com"})
+    assert r_em.status_code == 200
+    assert r_em.json()["user_id"] == "fail@gmail.com"
+
+    # Storage DB failure -> 503 on /api/jobs/cvs and /api/jobs/cvs/{cv_id}
+    class _BrokenCVStorage(_FakeStorage):
+        def list_user_cvs(self, user_id, limit=50):
+            raise psycopg.OperationalError("pg down")
+
+        def get_user_cv(self, cv_id):
+            raise psycopg.OperationalError("pg down")
+
+    monkeypatch.setattr(api_mod, "storage", _BrokenCVStorage())
+    assert client.get("/api/jobs/cvs").status_code == 503
+    assert client.get("/api/jobs/cvs/some-id").status_code == 503
+
+    # Uninitialized storage -> 503 on /api/jobs/cvs and /api/jobs/cvs/{cv_id}
+    monkeypatch.setattr(api_mod, "storage", None)
+    assert client.get("/api/jobs/cvs").status_code == 503
+    assert client.get("/api/jobs/cvs/some-id").status_code == 503
+
+
+def test_cv_download_safe_media_type_nosniff_and_control_char_stripping(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    # Upload .txt CV with attacker-spoofed Content-Type: text/html and control chars in filename
+    cv_bytes = b"Senior Python Developer\nSkills: Python, FastAPI, Docker\n"
+    r_up = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("re\x07su\x1bme\x7f.txt", cv_bytes, "text/html")},
+        headers={"X-User-Id": "usr-xss"},
+    )
+    assert r_up.status_code == 200
+    cv_id = r_up.json()["cv_id"]
+    assert cv_id is not None
+
+    # Also test a stored record with control chars in original_filename directly
+    fake_storage.saved_cvs[cv_id]["original_filename"] = "cv\x01\x07\x1b\x7f_report.txt"
+    fake_storage.saved_cvs[cv_id]["content_type"] = "text/html"
+
+    r_dl = client.get(f"/api/jobs/cvs/{cv_id}", headers={"X-User-Id": "usr-xss"})
+    assert r_dl.status_code == 200
+    assert r_dl.content == cv_bytes
+    assert r_dl.headers["content-type"] == "text/plain; charset=utf-8"
+    assert r_dl.headers["x-content-type-options"] == "nosniff"
+    disp = r_dl.headers["content-disposition"]
+    assert disp == 'attachment; filename="cv_report.txt"'
+    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in disp)
+
+
+def test_cv_deduplication_and_quotas_fail_open(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path, max_per_user=1, max_total_bytes=10_000)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    headers = {"X-User-Id": "usr-quota"}
+    cv_v1 = b"Senior Python Engineer - FastAPI, PostgreSQL, Docker, 5 years experience"
+
+    # 1. First upload persists 1 file and 1 DB row
+    r1 = client.post("/api/jobs/cv-search", files={"file": ("cv1.txt", cv_v1, "text/plain")}, headers=headers)
+    assert r1.status_code == 200
+    cv_id_1 = r1.json()["cv_id"]
+    assert cv_id_1 is not None
+
+    # 2. Exact duplicate upload reuses same cv_id without writing a second file or row
+    r2 = client.post("/api/jobs/cv-search", files={"file": ("cv1_copy.txt", cv_v1, "text/plain")}, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["cv_id"] == cv_id_1
+    assert len(fake_storage.saved_cvs) == 1
+    assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+
+    # 3. Second distinct CV exceeds max_per_user=1 -> fails open (HTTP 200, cv_id=None)
+    cv_v2 = b"Staff Go Backend Engineer - Kubernetes, gRPC, Kafka, 7 years experience"
+    r3 = client.post("/api/jobs/cv-search", files={"file": ("cv2.txt", cv_v2, "text/plain")}, headers=headers)
+    assert r3.status_code == 200
+    assert r3.json()["cv_id"] is None
+    assert r3.json()["total_matches"] == 2
+    assert len(fake_storage.saved_cvs) == 1
+    assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+
+    # 4. Total bytes quota exceeded -> fails open (HTTP 200, cv_id=None)
+    tiny_store = CVFileStorage(tmp_path / "tiny", max_per_user=20, max_total_bytes=20)
+    monkeypatch.setattr(api_mod, "cv_storage", tiny_store)
+    r4 = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("cv_big.txt", cv_v2, "text/plain")},
+        headers={"X-User-Id": "usr-tiny"},
+    )
+    assert r4.status_code == 200
+    assert r4.json()["cv_id"] is None
+    assert [p for p in (tmp_path / "tiny").rglob("*") if p.is_file()] == []
+
+
+def test_cv_download_cross_user_idor_guard(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    cv_bytes = b"Alice Resume - Python Backend Engineer 4 years experience"
+    r_up = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("alice.txt", cv_bytes, "text/plain")},
+        headers={"X-User-Id": "user-A", "X-User-Role": "CANDIDATE"},
+    )
+    assert r_up.status_code == 200
+    cv_id = r_up.json()["cv_id"]
+    assert cv_id is not None
+
+    # User B (non-ADMIN) via gateway cannot download User A's CV -> 404
+    r_idor = client.get(
+        f"/api/jobs/cvs/{cv_id}",
+        headers={"X-User-Id": "user-B", "X-User-Role": "CANDIDATE"},
+    )
+    assert r_idor.status_code == 404
+
+    # Email-only gateway identity for another user -> 404
+    r_idor_email = client.get(
+        f"/api/jobs/cvs/{cv_id}",
+        headers={"X-User-Email": "other@gmail.com"},
+    )
+    assert r_idor_email.status_code == 404
+
+    # User A (owner) -> 200
+    r_owner = client.get(
+        f"/api/jobs/cvs/{cv_id}",
+        headers={"X-User-Id": "user-A", "X-User-Role": "CANDIDATE"},
+    )
+    assert r_owner.status_code == 200
+    assert r_owner.content == cv_bytes
+
+    # ADMIN role -> 200
+    r_admin = client.get(
+        f"/api/jobs/cvs/{cv_id}",
+        headers={"X-User-Id": "admin-1", "X-User-Role": "ADMIN"},
+    )
+    assert r_admin.status_code == 200
+    assert r_admin.content == cv_bytes
+
+    # Headerless direct/local call -> 200
+    r_direct = client.get(f"/api/jobs/cvs/{cv_id}")
+    assert r_direct.status_code == 200
+    assert r_direct.content == cv_bytes

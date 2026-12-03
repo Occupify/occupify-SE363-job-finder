@@ -2,6 +2,7 @@ import logging
 import re
 from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.parsers.job123 import OneTwoThreeJobParser
 from crawler.models.job import JobPosting
@@ -22,13 +23,23 @@ class OneTwoThreeJobCrawler(BaseCrawler):
 
     def get_job_urls(
         self,
-        max_pages: Optional[int] = 5,
+        max_pages: Optional[int] = None,
         start_page: int = 1,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
     ) -> Generator[str, None, None]:
         seen = set()
-        pages = max_pages or 5
-        for page in range(start_page, start_page + pages):
+        page = start_page
+        while True:
+            if max_pages is not None and (page - start_page) >= max_pages:
+                logger.info("[123job] Reached max_pages (%d).", max_pages)
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[123job] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
+                break
             self.current_page = page
             if on_page_start:
                 on_page_start(page)
@@ -51,6 +62,7 @@ class OneTwoThreeJobCrawler(BaseCrawler):
 
             if found == 0:
                 break
+            page += 1
             self.sleep()
 
     def crawl(
@@ -59,13 +71,19 @@ class OneTwoThreeJobCrawler(BaseCrawler):
         max_pages: Optional[int] = None,
         start_page: int = 1,
         max_age_days: int = 30,
-        close_within_days: Optional[int] = 7,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         count = 0
-        for url in self.get_job_urls(max_pages=max_pages, start_page=start_page, on_page_start=on_page_start):
+        for url in self.get_job_urls(
+            max_pages=max_pages,
+            start_page=start_page,
+            on_page_start=on_page_start,
+            max_safety_pages=max_safety_pages,
+        ):
             if limit and count >= limit:
                 break
 

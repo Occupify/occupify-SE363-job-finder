@@ -1,6 +1,7 @@
 [Unit]
 Description=Occupify Daily Multi-Platform Tech Job Crawler
-After=network-online.target docker.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot
@@ -8,11 +9,9 @@ User=occupify
 Group=occupify
 WorkingDirectory=/opt/occupify-SE363-job-finder
 EnvironmentFile=-/opt/occupify/.env
-ExecStart=/opt/occupify-SE363-job-finder/.venv/bin/python crawler/run_crawler.py crawl --source all --close-within-days 7 --max-age-days 30 --kafka
+ExecStart=/opt/occupify-SE363-job-finder/.venv/bin/python crawler/run_crawler.py crawl --source all --max-age-days 30
 StandardOutput=journal
 StandardError=journal
-Restart=on-failure
-RestartSec=60s
 
 [Install]
 WantedBy=multi-user.target

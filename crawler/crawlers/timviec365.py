@@ -2,6 +2,7 @@ import re
 import logging
 from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
@@ -31,13 +32,16 @@ class TimViec365Crawler(BaseCrawler):
         domain: str = "software",
         start_page: int = 1,
         max_age_days: int = 30,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
         consecutive_old_pages = 0
+        seen_ids: Set[str] = set()
 
         logger.info(
             f"Starting TimViec365 crawl: query='{query or ''}', start_page={start_page}, "
@@ -47,6 +51,12 @@ class TimViec365Crawler(BaseCrawler):
         while True:
             if max_pages is not None and (page - start_page) >= max_pages:
                 logger.info(f"Reached max pages ({max_pages}) for TimViec365.")
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[TimViec365] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
                 break
 
             self.current_page = page
@@ -75,7 +85,8 @@ class TimViec365Crawler(BaseCrawler):
                     j_id = m.group(2)
                     composite_id = f"timviec365:{j_id}"
                     full_url = f"{self.BASE_URL}{href}" if href.startswith("/") else href
-                    if not any(x[0] == composite_id for x in job_entries):
+                    if composite_id not in seen_ids:
+                        seen_ids.add(composite_id)
                         job_entries.append((composite_id, j_id, full_url))
 
             if not job_entries:
@@ -110,7 +121,9 @@ class TimViec365Crawler(BaseCrawler):
                     continue
 
                 # 2. Freshness & Inactive Check
-                is_active, reason = JobFreshnessFilter.is_active(posting, max_age_days=max_age_days)
+                is_active, reason = JobFreshnessFilter.is_active(
+                    posting, max_age_days=max_age_days, close_within_days=close_within_days
+                )
                 if not is_active:
                     logger.info(f"[FRESHNESS DROP] Skipping {posting.id} ({posting.title}): {reason}")
                     continue

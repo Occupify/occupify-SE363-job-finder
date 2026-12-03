@@ -2,6 +2,7 @@ import logging
 import urllib.parse
 from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
@@ -32,12 +33,15 @@ class CareerVietCrawler(BaseCrawler):
         domain: str = "software",
         start_page: int = 1,
         max_age_days: int = 30,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
+        seen_ids: Set[str] = set()
 
         logger.info(
             f"Starting CareerViet crawl: query='{query or ''}', start_page={start_page}, "
@@ -47,6 +51,12 @@ class CareerVietCrawler(BaseCrawler):
         while True:
             if max_pages is not None and (page - start_page) >= max_pages:
                 logger.info(f"Reached max pages ({max_pages}) for CareerViet.")
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[CareerViet] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
                 break
 
             self.current_page = page
@@ -72,17 +82,25 @@ class CareerVietCrawler(BaseCrawler):
 
             logger.info(f"Found {len(items)} jobs on CareerViet page {page}")
 
+            new_items_on_page = 0
             for item in items:
                 posting = self.parser.parse(item)
                 if not posting:
                     continue
+
+                if posting.id in seen_ids:
+                    continue
+                seen_ids.add(posting.id)
+                new_items_on_page += 1
 
                 if self.redis_dedup.is_seen(posting.id):
                     continue
                 if existing_ids and posting.id in existing_ids:
                     continue
 
-                is_active, reason = JobFreshnessFilter.is_active(posting, max_age_days=max_age_days)
+                is_active, reason = JobFreshnessFilter.is_active(
+                    posting, max_age_days=max_age_days, close_within_days=close_within_days
+                )
                 if not is_active:
                     continue
 
@@ -95,6 +113,10 @@ class CareerVietCrawler(BaseCrawler):
                 if limit is not None and total_yielded >= limit:
                     logger.info(f"Reached limit ({limit}) for CareerViet.")
                     return
+
+            if new_items_on_page == 0:
+                logger.info(f"No new job items found on CareerViet page {page}. Ending crawl.")
+                break
 
             page += 1
             self.sleep()
