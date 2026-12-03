@@ -25,7 +25,6 @@ import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Set
 
-from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 import psycopg
 import pytest
@@ -38,7 +37,19 @@ import services.api_serving as api_mod
 from services.storage.cv_storage import CVFileStorage
 from services.storage.pgvector_storage import PgVectorStorage
 
-load_dotenv()
+def _load_local_dotenv() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+
+
+_load_local_dotenv()
 
 # Deterministic reference timestamp strictly earlier than pre-existing 2026 local jobs
 # so live sweep/prune tests never mutate or delete pre-existing local rows.
