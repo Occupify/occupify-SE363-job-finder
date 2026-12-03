@@ -2,6 +2,7 @@ import re
 import logging
 from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
@@ -45,8 +46,10 @@ class ITviecCrawler(BaseCrawler):
         sub_branch: Optional[str] = None,
         start_page: int = 1,
         max_age_days: int = 30,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
@@ -62,6 +65,12 @@ class ITviecCrawler(BaseCrawler):
         while True:
             if max_pages is not None and (page - start_page) >= max_pages:
                 logger.info(f"Reached max pages ({max_pages}) for ITviec.")
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[ITviec] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
                 break
 
             self.current_page = page
@@ -146,7 +155,9 @@ class ITviecCrawler(BaseCrawler):
                     continue
 
                 # 2. Freshness & Inactive Check
-                is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=max_age_days)
+                is_active, reason = JobFreshnessFilter.is_active(
+                    job, max_age_days=max_age_days, close_within_days=close_within_days
+                )
                 if not is_active:
                     logger.info(f"[FRESHNESS DROP] Skipping {job.id} ({job.title}): {reason}")
                     continue

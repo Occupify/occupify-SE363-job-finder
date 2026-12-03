@@ -1,10 +1,13 @@
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Union, Tuple, Set, Optional
 import psycopg
 from psycopg.conninfo import make_conninfo
 from pgvector import Vector
 from pgvector.psycopg import register_vector
+
+from crawler.models.freshness import parse_date_string
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +16,41 @@ PG_PORT = int(os.getenv("PG_PORT", "5432"))
 PG_DB = os.getenv("PG_DB", "crawljd")
 PG_USER = os.getenv("PG_USER", "crawljd")
 PG_PASSWORD = os.getenv("PG_PASSWORD", "")
+
+VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
+
+
+def normalize_job_status(status: Optional[str]) -> str:
+    """Normalize and validate job status filter ('RECRUITING', 'EXPIRED', 'ALL')."""
+    if status is None:
+        return "RECRUITING"
+    if not isinstance(status, str):
+        raise ValueError(f"Invalid job status type: {type(status).__name__}")
+    cleaned = status.strip().upper()
+    if not cleaned:
+        return "RECRUITING"
+    if cleaned not in VALID_JOB_STATUSES:
+        raise ValueError(
+            f"Invalid job status '{status}'. Must be one of: {', '.join(sorted(VALID_JOB_STATUSES))}"
+        )
+    return cleaned
+
+
+def _sanitize_text(value: Optional[str], max_len: int, lower: bool = False) -> str:
+    if value is None:
+        return ""
+    cleaned = str(value).replace("\x00", "").strip()
+    if lower:
+        cleaned = cleaned.lower()
+    return cleaned[:max_len]
+
+
+def _normalize_utc(dt: Optional[datetime]) -> datetime:
+    if dt is None:
+        return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class PgVectorStorage:
@@ -112,6 +150,42 @@ class PgVectorStorage:
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_pg_jobs_closed ON jobs (is_closed);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_jobs_embedding_hnsw ON jobs USING hnsw (embedding vector_cosine_ops);")
 
+                # Additive expand-only migration for expired job retention pruning
+                cur.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_pg_jobs_expired_at ON jobs (expired_at) WHERE is_closed = 1;")
+
+                # Gateway user tracking table
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id VARCHAR(128) PRIMARY KEY,
+                        email VARCHAR(320) NOT NULL DEFAULT '',
+                        role VARCHAR(64) NOT NULL DEFAULT '',
+                        first_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        request_count INTEGER NOT NULL DEFAULT 1
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);")
+
+                # Persisted user CV metadata table
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS user_cvs (
+                        cv_id VARCHAR(64) PRIMARY KEY,
+                        user_id VARCHAR(128) NOT NULL,
+                        original_filename VARCHAR(255) NOT NULL,
+                        stored_path TEXT NOT NULL,
+                        content_type VARCHAR(128) NOT NULL DEFAULT '',
+                        file_size INTEGER NOT NULL,
+                        sha256 VARCHAR(64) NOT NULL,
+                        inferred_role TEXT DEFAULT '',
+                        inferred_level TEXT DEFAULT '',
+                        skills TEXT DEFAULT '',
+                        uploaded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_user_cvs_user_id ON user_cvs (user_id, uploaded_at DESC);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_user_cvs_user_sha ON user_cvs (user_id, sha256);")
+
     def save_batch(
         self,
         records: List[Tuple[Union[Dict[str, Any], Any], Optional[List[float]], str]],
@@ -151,6 +225,13 @@ class PgVectorStorage:
                 is_closed = EXCLUDED.is_closed,
                 description_text = EXCLUDED.description_text,
                 requirements_text = EXCLUDED.requirements_text,
+                posted_date = COALESCE(NULLIF(EXCLUDED.posted_date, ''), jobs.posted_date),
+                expired_date = COALESCE(NULLIF(EXCLUDED.expired_date, ''), jobs.expired_date),
+                crawled_at = EXCLUDED.crawled_at,
+                expired_at = CASE
+                    WHEN EXCLUDED.is_closed = 0 THEN NULL
+                    ELSE COALESCE(jobs.expired_at, CURRENT_TIMESTAMP)
+                END,
                 embedding_text = COALESCE(NULLIF(EXCLUDED.embedding_text, ''), jobs.embedding_text),
                 embedding = COALESCE(EXCLUDED.embedding, jobs.embedding),
                 embedded_at = CASE WHEN EXCLUDED.embedding IS NOT NULL THEN CURRENT_TIMESTAMP ELSE jobs.embedded_at END;
@@ -310,6 +391,261 @@ class PgVectorStorage:
                 columns = [desc[0] for desc in cur.description]
                 return [dict(zip(columns, row)) for row in cur.fetchall()]
 
+    def mark_expired_jobs(self, now: Optional[datetime] = None) -> int:
+        """Mark active jobs whose expired_date is in the past as closed and backfill expired_at."""
+        current_time = _normalize_utc(now)
+        with self._get_connection(statement_timeout_ms=30000, register_vec=False, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT id, expired_date FROM jobs "
+                        "WHERE is_closed = 0 AND expired_date IS NOT NULL AND expired_date != '';"
+                    )
+                    candidates = cur.fetchall()
+
+                to_expire: List[Tuple[datetime, str]] = []
+                for job_id, raw_expired_date in candidates:
+                    try:
+                        parsed_dt = parse_date_string(raw_expired_date, now=current_time)
+                    except Exception as exc:
+                        logger.debug("Skipping unparseable expired_date for job %s: %s", job_id, exc)
+                        continue
+                    if parsed_dt is not None and parsed_dt < current_time:
+                        to_expire.append((parsed_dt, job_id))
+
+                with conn.cursor() as cur:
+                    if to_expire:
+                        cur.executemany(
+                            "UPDATE jobs "
+                            "SET is_closed = 1, expired_at = COALESCE(expired_at, %s) "
+                            "WHERE id = %s AND is_closed = 0;",
+                            to_expire,
+                        )
+                    cur.execute(
+                        "UPDATE jobs SET expired_at = CURRENT_TIMESTAMP "
+                        "WHERE is_closed = 1 AND expired_at IS NULL;"
+                    )
+
+        return len(to_expire)
+
+    def prune_expired_jobs(self, older_than_days: int = 30, now: Optional[datetime] = None) -> int:
+        """Delete closed jobs whose expired_at is older than older_than_days."""
+        if isinstance(older_than_days, bool) or int(older_than_days) < 0:
+            raise ValueError("older_than_days must be a non-negative integer")
+        current_time = _normalize_utc(now)
+        cutoff = current_time - timedelta(days=int(older_than_days))
+
+        with self._get_connection(statement_timeout_ms=30000, register_vec=False, autocommit=False) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "DELETE FROM jobs "
+                        "WHERE is_closed = 1 AND expired_at IS NOT NULL AND expired_at < %s;",
+                        (cutoff,),
+                    )
+                    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+    def upsert_user(
+        self,
+        user_id: str,
+        email: Optional[str] = None,
+        role: Optional[str] = None,
+    ) -> bool:
+        """Atomically insert or update a gateway-authenticated user record."""
+        if not isinstance(user_id, str):
+            raise ValueError("user_id must be a non-empty string")
+        clean_user_id = _sanitize_text(user_id, 128)
+        if not clean_user_id:
+            raise ValueError("user_id must be a non-empty string")
+
+        clean_email = _sanitize_text(email, 320, lower=True)
+        clean_role = _sanitize_text(role, 64)
+
+        sql = """
+            INSERT INTO users (user_id, email, role, first_seen_at, last_seen_at, request_count)
+            VALUES (%(user_id)s, %(email)s, %(role)s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1)
+            ON CONFLICT (user_id) DO UPDATE SET
+                email = COALESCE(NULLIF(EXCLUDED.email, ''), users.email),
+                role = COALESCE(NULLIF(EXCLUDED.role, ''), users.role),
+                last_seen_at = CURRENT_TIMESTAMP,
+                request_count = users.request_count + 1;
+        """
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql,
+                    {
+                        "user_id": clean_user_id,
+                        "email": clean_email,
+                        "role": clean_role,
+                    },
+                )
+        return True
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single tracked user record by user_id, or None."""
+        if not isinstance(user_id, str):
+            return None
+        clean_user_id = _sanitize_text(user_id, 128)
+        if not clean_user_id:
+            return None
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id, email, role, first_seen_at, last_seen_at, request_count "
+                    "FROM users WHERE user_id = %s;",
+                    (clean_user_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                columns = [desc[0] for desc in cur.description]
+                return dict(zip(columns, row))
+
+    def save_user_cv(self, cv_record: Dict[str, Any]) -> str:
+        """Insert or update persisted CV metadata in user_cvs and return cv_id."""
+        if not isinstance(cv_record, dict):
+            raise ValueError("cv_record must be a dict")
+        clean_cv_id = _sanitize_text(cv_record.get("cv_id"), 64)
+        clean_user_id = _sanitize_text(cv_record.get("user_id"), 128)
+        clean_filename = _sanitize_text(cv_record.get("original_filename"), 255)
+        clean_stored_path = _sanitize_text(cv_record.get("stored_path"), 2048)
+
+        if not clean_cv_id:
+            raise ValueError("cv_record missing required non-empty 'cv_id'")
+        if not clean_user_id:
+            raise ValueError("cv_record missing required non-empty 'user_id'")
+        if not clean_filename:
+            raise ValueError("cv_record missing required non-empty 'original_filename'")
+        if not clean_stored_path:
+            raise ValueError("cv_record missing required non-empty 'stored_path'")
+
+        skills_val = cv_record.get("skills", "")
+        if isinstance(skills_val, list):
+            skills_text = ", ".join(str(s).strip() for s in skills_val if str(s).strip())
+        else:
+            skills_text = str(skills_val or "").replace("\x00", "")
+
+        params = {
+            "cv_id": clean_cv_id,
+            "user_id": clean_user_id,
+            "original_filename": clean_filename,
+            "stored_path": clean_stored_path,
+            "content_type": _sanitize_text(cv_record.get("content_type"), 128),
+            "file_size": max(0, int(cv_record.get("file_size") or 0)),
+            "sha256": _sanitize_text(cv_record.get("sha256"), 64),
+            "inferred_role": str(cv_record.get("inferred_role") or "").replace("\x00", ""),
+            "inferred_level": str(cv_record.get("inferred_level") or "").replace("\x00", ""),
+            "skills": skills_text,
+        }
+        sql = """
+            INSERT INTO user_cvs (
+                cv_id, user_id, original_filename, stored_path, content_type,
+                file_size, sha256, inferred_role, inferred_level, skills, uploaded_at
+            ) VALUES (
+                %(cv_id)s, %(user_id)s, %(original_filename)s, %(stored_path)s, %(content_type)s,
+                %(file_size)s, %(sha256)s, %(inferred_role)s, %(inferred_level)s, %(skills)s, CURRENT_TIMESTAMP
+            )
+            ON CONFLICT (cv_id) DO UPDATE SET
+                original_filename = EXCLUDED.original_filename,
+                stored_path = EXCLUDED.stored_path,
+                content_type = EXCLUDED.content_type,
+                file_size = EXCLUDED.file_size,
+                sha256 = EXCLUDED.sha256,
+                inferred_role = EXCLUDED.inferred_role,
+                inferred_level = EXCLUDED.inferred_level,
+                skills = EXCLUDED.skills;
+        """
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+        return clean_cv_id
+
+    def list_user_cvs(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """List stored CV metadata for a user ordered by uploaded_at DESC."""
+        if not isinstance(user_id, str):
+            return []
+        clean_user_id = _sanitize_text(user_id, 128)
+        if not clean_user_id:
+            return []
+        safe_limit = max(1, min(int(limit), 200))
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
+                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "FROM user_cvs WHERE user_id = %s "
+                    "ORDER BY uploaded_at DESC LIMIT %s;",
+                    (clean_user_id, safe_limit),
+                )
+                columns = [desc[0] for desc in cur.description]
+                return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+    def get_user_cv(self, cv_id: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single CV metadata record by cv_id, or None."""
+        if not isinstance(cv_id, str):
+            return None
+        clean_cv_id = _sanitize_text(cv_id, 64)
+        if not clean_cv_id:
+            return None
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
+                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "FROM user_cvs WHERE cv_id = %s;",
+                    (clean_cv_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                columns = [desc[0] for desc in cur.description]
+                return dict(zip(columns, row))
+
+    def find_user_cv_by_sha256(self, user_id: str, sha256: str) -> Optional[Dict[str, Any]]:
+        """Return latest matching CV metadata row for (user_id, sha256), or None."""
+        if not isinstance(user_id, str) or not isinstance(sha256, str):
+            return None
+        clean_user_id = _sanitize_text(user_id, 128)
+        clean_sha256 = _sanitize_text(sha256, 64, lower=True)
+        if not clean_user_id or not clean_sha256:
+            return None
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
+                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "FROM user_cvs WHERE user_id = %s AND sha256 = %s "
+                    "ORDER BY uploaded_at DESC LIMIT 1;",
+                    (clean_user_id, clean_sha256),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                columns = [desc[0] for desc in cur.description]
+                return dict(zip(columns, row))
+
+    def count_user_cvs(self, user_id: str) -> int:
+        """Return count of persisted CV rows in user_cvs for user_id."""
+        if not isinstance(user_id, str):
+            return 0
+        clean_user_id = _sanitize_text(user_id, 128)
+        if not clean_user_id:
+            return 0
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM user_cvs WHERE user_id = %s;",
+                    (clean_user_id,),
+                )
+                row = cur.fetchone()
+                return int(row[0]) if row else 0
+
     def query_knn_cosine(
         self,
         query_vector: List[float],
@@ -318,9 +654,18 @@ class PgVectorStorage:
         locations: Optional[Union[str, List[str]]] = None,
         platforms: Optional[Union[str, List[str]]] = None,
         strict_filters: bool = False,
+        status: str = "RECRUITING",
     ) -> List[Dict[str, Any]]:
-        """KNN search using cosine distance (<=>) with location, level, and platform filters only."""
-        where_clauses = ["embedding IS NOT NULL"]
+        """KNN search using cosine distance (<=>) with status, location, level, and platform filters."""
+        normalized_status = normalize_job_status(status)
+
+        base_clauses = ["embedding IS NOT NULL"]
+        if normalized_status == "RECRUITING":
+            base_clauses.append("is_closed = 0")
+        elif normalized_status == "EXPIRED":
+            base_clauses.append("is_closed = 1")
+
+        where_clauses = list(base_clauses)
         params: Dict[str, Any] = {
             "query_vector": query_vector,
             "top_k": top_k,
@@ -368,7 +713,8 @@ class PgVectorStorage:
         sql = f"""
             SELECT id, source, original_id, url, title, company_name, locations, skills,
                    salary_raw, salary_min, salary_max, salary_currency, experience,
-                   job_level, role_category, description_text, requirements_text,
+                   job_level, role_category, is_closed, expired_date,
+                   description_text, requirements_text,
                    1 - (embedding <=> %(query_vector)s::vector) AS similarity
             FROM jobs
             WHERE {where_sql}
@@ -382,16 +728,18 @@ class PgVectorStorage:
                 results = [dict(zip(columns, row)) for row in cur.fetchall()]
 
             has_any_filter = bool(level_clean or loc_list or plat_list)
-            # Graceful fallback: if strict_filters is False and strict SQL has fewer matches than top_k, supplement with general KNN matches
+            # Graceful fallback: preserve status filter so EXPIRED never leaks into RECRUITING (or vice versa)
             if not strict_filters and len(results) < top_k and has_any_filter:
                 existing_ids = {r["id"] for r in results}
-                fallback_sql = """
+                fallback_where_sql = " AND ".join(base_clauses)
+                fallback_sql = f"""
                     SELECT id, source, original_id, url, title, company_name, locations, skills,
                            salary_raw, salary_min, salary_max, salary_currency, experience,
-                           job_level, role_category, description_text, requirements_text,
+                           job_level, role_category, is_closed, expired_date,
+                           description_text, requirements_text,
                            1 - (embedding <=> %(query_vector)s::vector) AS similarity
                     FROM jobs
-                    WHERE embedding IS NOT NULL
+                    WHERE {fallback_where_sql}
                     ORDER BY embedding <=> %(query_vector)s::vector
                     LIMIT %(fetch_limit)s;
                 """

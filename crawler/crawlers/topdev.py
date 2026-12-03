@@ -1,5 +1,6 @@
 import logging
 from typing import Generator, Dict, Any, Optional, Set, Callable
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.parsers.topdev import TopDevParser
 from crawler.models.job import JobPosting
@@ -20,17 +21,28 @@ class TopDevCrawler(BaseCrawler):
 
     def get_job_urls(
         self,
-        max_pages: Optional[int] = 5,
+        max_pages: Optional[int] = None,
         start_page: int = 1,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
     ) -> Generator[Dict[str, Any], None, None]:
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://topdev.vn/",
             "Origin": "https://topdev.vn",
         }
-        pages = max_pages or 5
-        for page in range(start_page, start_page + pages):
+        seen = set()
+        page = start_page
+        while True:
+            if max_pages is not None and (page - start_page) >= max_pages:
+                logger.info("[TopDev] Reached max_pages (%d).", max_pages)
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[TopDev] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
+                break
             self.current_page = page
             if on_page_start:
                 on_page_start(page)
@@ -48,8 +60,19 @@ class TopDevCrawler(BaseCrawler):
             jobs = data.get("data", [])
             if not jobs:
                 break
+
+            found = 0
             for item in jobs:
-                yield item
+                item_id = item.get("id")
+                dedup_key = str(item_id) if item_id is not None else repr(item)
+                if dedup_key not in seen:
+                    seen.add(dedup_key)
+                    found += 1
+                    yield item
+
+            if found == 0:
+                break
+            page += 1
             self.sleep()
 
     def crawl(
@@ -58,9 +81,10 @@ class TopDevCrawler(BaseCrawler):
         max_pages: Optional[int] = None,
         start_page: int = 1,
         max_age_days: int = 30,
-        close_within_days: Optional[int] = 7,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         count = 0
@@ -68,7 +92,12 @@ class TopDevCrawler(BaseCrawler):
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://topdev.vn/",
         }
-        for item in self.get_job_urls(max_pages=max_pages, start_page=start_page, on_page_start=on_page_start):
+        for item in self.get_job_urls(
+            max_pages=max_pages,
+            start_page=start_page,
+            on_page_start=on_page_start,
+            max_safety_pages=max_safety_pages,
+        ):
             if limit and count >= limit:
                 break
             job_id = item.get("id")
@@ -88,8 +117,8 @@ class TopDevCrawler(BaseCrawler):
             if det_resp and det_resp.status_code == 200:
                 try:
                     detail_data = det_resp.json().get("data", {})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("TopDev detail JSON decode failed for %s: %s", job_id, exc)
 
             combined = {**item, **detail_data}
             job = self.parser.parse(combined, url=f"https://topdev.vn/detail-jobs/{job_id}")

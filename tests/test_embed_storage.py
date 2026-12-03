@@ -132,6 +132,9 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     assert res_strict == []
     assert len(executed_queries) == 1
     sql_strict, params_strict = executed_queries[0]
+    assert sql_strict.count("is_closed = 0") == 1
+    assert "is_closed," in sql_strict or "is_closed " in sql_strict.split("FROM jobs")[0]
+    assert "expired_date" in sql_strict.split("FROM jobs")[0]
     assert "job_level ILIKE %(level_pattern)s" in sql_strict
     assert "locations ILIKE %(loc_pattern_0)s" in sql_strict
     assert "source ILIKE %(plat_pattern_0)s" in sql_strict
@@ -143,7 +146,7 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     assert params_strict["plat_pattern_0"] == "%itviec%"
     assert params_strict["plat_pattern_1"] == "%topcv%"
 
-    # 2. strict_filters=False should execute fallback query when results < top_k
+    # 2. strict_filters=False should execute fallback query when results < top_k, preserving status filter
     executed_queries.clear()
     storage.query_knn_cosine(
         query_vector=[0.1] * 1024,
@@ -152,4 +155,7 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
         strict_filters=False,
     )
     assert len(executed_queries) == 2
+    fallback_sql, _ = executed_queries[1]
+    assert "is_closed = 0" in fallback_sql
+    assert "expired_date" in fallback_sql.split("FROM jobs")[0]
 

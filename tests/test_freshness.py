@@ -114,6 +114,27 @@ def test_job_freshness_filter_expiring_8d_or_more_dropped():
     assert "outside +7d window" in reason
 
 
+def test_job_freshness_filter_default_allows_15_and_30_day_expiry():
+    """Default close_within_days=None keeps active jobs expiring 15d and 30d out."""
+    now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
+    for days_out in (15, 30):
+        exp = now + timedelta(days=days_out)
+        job = JobPosting(
+            id=f"test:default-{days_out}",
+            source="careerlink",
+            original_id=f"default-{days_out}",
+            url=f"https://example.com/default-{days_out}",
+            title="Software Engineer",
+            company_name="Acme",
+            posted_date="2026-10-05",
+            expired_date=exp.isoformat(),
+            is_closed=False,
+        )
+        is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=30, now=now)
+        assert is_active, f"Expected active for +{days_out}d expiry with default close_within_days=None, got: {reason}"
+        assert reason == "Active"
+
+
 def test_job_freshness_filter_close_within_days_none_allows_far_future():
     now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
     exp = now + timedelta(days=25)
@@ -419,3 +440,67 @@ def test_job_freshness_filter_closed_flag():
     is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=30, now=now)
     assert not is_active
     assert "closed" in reason
+
+
+def test_parse_date_string_future_remaining_phrases_and_explicit_past_markers():
+    ref_now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
+
+    # Future remaining-time phrases (days)
+    assert parse_date_string("Còn 15 ngày", now=ref_now) == ref_now + timedelta(days=15)
+    assert parse_date_string("Còn 35 ngày để ứng tuyển", now=ref_now) == ref_now + timedelta(days=35)
+    assert parse_date_string("10 days left", now=ref_now) == ref_now + timedelta(days=10)
+    assert parse_date_string("5 days remaining", now=ref_now) == ref_now + timedelta(days=5)
+    assert parse_date_string("7 ngày nữa", now=ref_now) == ref_now + timedelta(days=7)
+    assert parse_date_string("remaining 3 days", now=ref_now) == ref_now + timedelta(days=3)
+
+    # Future remaining-time phrases (hours)
+    assert parse_date_string("Còn 6 giờ", now=ref_now) == ref_now + timedelta(hours=6)
+    assert parse_date_string("4 hours left", now=ref_now) == ref_now + timedelta(hours=4)
+    assert parse_date_string("2 giờ nữa", now=ref_now) == ref_now + timedelta(hours=2)
+    assert parse_date_string("remaining 5 hours", now=ref_now) == ref_now + timedelta(hours=5)
+
+    # Explicit past-tense markers
+    assert parse_date_string("2 ngày trước", now=ref_now) == ref_now - timedelta(days=2)
+    assert parse_date_string("3 days ago", now=ref_now) == ref_now - timedelta(days=3)
+    assert parse_date_string("1 day ago", now=ref_now) == ref_now - timedelta(days=1)
+    assert parse_date_string("5 giờ trước", now=ref_now) == ref_now - timedelta(hours=5)
+    assert parse_date_string("2 hours ago", now=ref_now) == ref_now - timedelta(hours=2)
+    assert parse_date_string("3h trước", now=ref_now) == ref_now - timedelta(hours=3)
+    assert parse_date_string("hôm nay", now=ref_now) == ref_now
+    assert parse_date_string("hôm qua", now=ref_now) == ref_now - timedelta(days=1)
+
+    # Bare 'ngày' without past/future direction must NOT subtract into the past
+    assert parse_date_string("15 ngày", now=ref_now) is None
+
+    # Overflow protection on future phrases
+    assert parse_date_string("Còn 999999999999 ngày", now=ref_now) is None
+    assert parse_date_string("Còn 999999999999 giờ", now=ref_now) is None
+
+    # Naive now is treated as UTC
+    naive_now = datetime(2026, 10, 11, 12, 0, 0)
+    assert parse_date_string("Còn 15 ngày", now=naive_now) == ref_now + timedelta(days=15)
+
+
+def test_job_freshness_filter_keeps_future_remaining_time_jobs_active():
+    ref_now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
+    for phrase in ("Còn 15 ngày", "Còn 35 ngày để ứng tuyển", "10 days left"):
+        job = JobPosting(
+            id=f"test:rem-{phrase}",
+            source="topcv",
+            original_id=phrase,
+            url="https://example.com/rem",
+            title="Backend Engineer",
+            company_name="Acme",
+            expired_date=phrase,
+            is_closed=False,
+        )
+        is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=30, now=ref_now)
+        assert is_active is True, f"Expected active for {phrase!r}, got {reason!r}"
+        assert reason == "Active"
+
+        # With explicit close_within_days=7, +10d/+15d/+35d must be detected as outside +7d window
+        in_window, win_reason = JobFreshnessFilter.is_active(
+            job, max_age_days=30, now=ref_now, close_within_days=7
+        )
+        assert in_window is False
+        assert "outside +7d window" in win_reason
