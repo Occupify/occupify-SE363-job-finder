@@ -12,8 +12,18 @@ import pytest
 
 from crawler.models.freshness import JobFreshnessFilter, parse_date_string
 from crawler.models.job import JobPosting
-from services.storage import CVFileStorage, CVQuotaExceededError, PgVectorStorage
-from services.storage.pgvector_storage import VALID_JOB_STATUSES, normalize_job_status
+from services.storage import (
+    CANONICAL_LOCATIONS,
+    CONFIGURED_PLATFORMS,
+    CVFileStorage,
+    CVQuotaExceededError,
+    PgVectorStorage,
+)
+from services.storage.pgvector_storage import (
+    VALID_JOB_STATUSES,
+    _coerce_vector,
+    normalize_job_status,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +324,11 @@ class TestInitDbSchema:
         assert "CREATE TABLE IF NOT EXISTS user_cvs" in all_sql
         assert "CREATE INDEX IF NOT EXISTS idx_user_cvs_user_id ON user_cvs (user_id, uploaded_at DESC)" in all_sql
         assert "CREATE INDEX IF NOT EXISTS idx_user_cvs_user_sha ON user_cvs (user_id, sha256)" in all_sql
+        assert "ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS embedding vector(1024)" in all_sql
+        assert "ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS locations TEXT[] DEFAULT '{}'" in all_sql
+        assert "ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS experience_years DOUBLE PRECISION" in all_sql
+        assert "ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS summary_text TEXT DEFAULT ''" in all_sql
+        assert "ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS raw_text_length INTEGER DEFAULT 0" in all_sql
         assert "UPDATE jobs SET locations = " in all_sql
         assert "regexp_replace(" in all_sql
         assert "Ho Chi Minh" in all_sql
@@ -660,6 +675,320 @@ class TestUserAndCVMetadataStorage:
         assert storage.count_user_cvs("usr-1") == 3
         assert storage.count_user_cvs("   ") == 0
         assert storage.count_user_cvs(None) == 0  # type: ignore[arg-type]
+
+    def test_save_update_latest_and_list_user_cv_profile_fields_unit(self, monkeypatch):
+        from pgvector import Vector
+
+        conn_kwargs_log: List[dict] = []
+        executed: List[Tuple[str, Any]] = []
+
+        def _conn(**kwargs):
+            conn_kwargs_log.append(kwargs)
+            return _FakeConn(executed=executed, rowcount_value=1)
+
+        storage = _make_mock_storage(monkeypatch, _conn)
+        cv_id = storage.save_user_cv(
+            {
+                "cv_id": "cv-prof-1",
+                "user_id": "usr-prof",
+                "original_filename": "resume.pdf",
+                "stored_path": "usr-prof/cv-prof-1.pdf",
+                "file_size": 2048,
+                "sha256": "c" * 64,
+                "inferred_role": "software",
+                "inferred_level": "Senior",
+                "skills": ["Python", "PostgreSQL"],
+                "locations": [" Hồ Chí Minh ", "", "Remote"],
+                "experience_years": 5.5,
+                "summary_text": "S" * 5000,
+                "raw_text_length": 4321,
+                "embedding": [0.1, 0.2, 0.3],
+            }
+        )
+        assert cv_id == "cv-prof-1"
+        assert conn_kwargs_log[-1]["register_vec"] is True
+        save_sql, save_params = executed[-1]
+        assert "embedding" in save_sql and "locations" in save_sql
+        assert isinstance(save_params["embedding"], Vector)
+        assert save_params["locations"] == ["Hồ Chí Minh", "Remote"]
+        assert save_params["experience_years"] == 5.5
+        assert len(save_params["summary_text"]) == 4000
+        assert save_params["raw_text_length"] == 4321
+
+        # update_user_cv_profile with touch_uploaded_at=True
+        updated = storage.update_user_cv_profile(
+            cv_id="cv-prof-1",
+            inferred_role="data",
+            inferred_level="Lead",
+            skills=["SQL", "Spark"],
+            locations=["Hà Nội"],
+            experience_years=7.0,
+            summary_text="Lead Data Engineer",
+            raw_text_length=2500,
+            embedding=[0.4, 0.5, 0.6],
+            touch_uploaded_at=True,
+        )
+        assert updated is True
+        assert conn_kwargs_log[-1]["register_vec"] is True
+        upd_sql, upd_params = executed[-1]
+        assert "embedding = COALESCE(%(embedding)s, embedding)" in upd_sql
+        assert "uploaded_at = CURRENT_TIMESTAMP" in upd_sql
+        assert isinstance(upd_params["embedding"], Vector)
+
+        # update_user_cv_profile with touch_uploaded_at=False
+        storage.update_user_cv_profile(cv_id="cv-prof-1", touch_uploaded_at=False)
+        assert "uploaded_at = CURRENT_TIMESTAMP" not in executed[-1][0]
+        assert storage.update_user_cv_profile(cv_id="   ") is False
+        assert storage.update_user_cv_profile(cv_id=None) is False  # type: ignore[arg-type]
+
+        # get_latest_user_cv normalizes embedding string & locations
+        ts = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+        latest_cols = [
+            ("cv_id",),
+            ("user_id",),
+            ("original_filename",),
+            ("stored_path",),
+            ("content_type",),
+            ("file_size",),
+            ("sha256",),
+            ("inferred_role",),
+            ("inferred_level",),
+            ("skills",),
+            ("locations",),
+            ("experience_years",),
+            ("summary_text",),
+            ("raw_text_length",),
+            ("embedding",),
+            ("uploaded_at",),
+        ]
+        latest_row = (
+            "cv-prof-1",
+            "usr-prof",
+            "resume.pdf",
+            "usr-prof/cv-prof-1.pdf",
+            "application/pdf",
+            2048,
+            "c" * 64,
+            "data",
+            "Lead",
+            "SQL, Spark",
+            ["Hà Nội"],
+            7.0,
+            "Lead Data Engineer",
+            2500,
+            "[0.4,0.5,0.6]",
+            ts,
+        )
+        latest_conn_kwargs: List[dict] = []
+        storage_latest = _make_mock_storage(
+            monkeypatch,
+            lambda **kw: (
+                latest_conn_kwargs.append(kw)
+                or _FakeConn(executed=[], fetchone_queue=[latest_row, None], descriptions_queue=[latest_cols, latest_cols])
+            ),
+        )
+        latest = storage_latest.get_latest_user_cv("usr-prof")
+        assert latest is not None
+        assert latest_conn_kwargs[0]["register_vec"] is True
+        assert latest["embedding"] == [0.4, 0.5, 0.6]
+        assert latest["locations"] == ["Hà Nội"]
+        assert latest["experience_years"] == 7.0
+        assert storage_latest.get_latest_user_cv("  ") is None
+        assert storage_latest.get_latest_user_cv(None) is None  # type: ignore[arg-type]
+
+        # list_user_cvs uses register_vec=False and returns has_embedding without raw vector
+        list_cols = [
+            ("cv_id",),
+            ("user_id",),
+            ("original_filename",),
+            ("stored_path",),
+            ("content_type",),
+            ("file_size",),
+            ("sha256",),
+            ("inferred_role",),
+            ("inferred_level",),
+            ("skills",),
+            ("locations",),
+            ("experience_years",),
+            ("summary_text",),
+            ("raw_text_length",),
+            ("has_embedding",),
+            ("uploaded_at",),
+        ]
+        list_row = (
+            "cv-prof-1",
+            "usr-prof",
+            "resume.pdf",
+            "usr-prof/cv-prof-1.pdf",
+            "application/pdf",
+            2048,
+            "c" * 64,
+            "data",
+            "Lead",
+            "SQL, Spark",
+            ["Hà Nội"],
+            7.0,
+            "Lead Data Engineer",
+            2500,
+            True,
+            ts,
+        )
+        list_conn_kwargs: List[dict] = []
+        list_executed: List[Tuple[str, Any]] = []
+        storage_list = _make_mock_storage(
+            monkeypatch,
+            lambda **kw: (
+                list_conn_kwargs.append(kw)
+                or _FakeConn(executed=list_executed, fetchall_queue=[[list_row]], descriptions_queue=[list_cols])
+            ),
+        )
+        rows = storage_list.list_user_cvs("usr-prof")
+        assert list_conn_kwargs[0]["register_vec"] is False
+        assert "(embedding IS NOT NULL) AS has_embedding" in list_executed[0][0]
+        assert rows[0]["has_embedding"] is True
+        assert "embedding" not in rows[0]
+
+
+# ---------------------------------------------------------------------------
+# _coerce_vector, CONFIGURED_PLATFORMS, and get_crawl_summary Unit Tests
+# ---------------------------------------------------------------------------
+
+class TestCoerceVectorAndCrawlSummaryUnit:
+    def test_configured_platforms_has_13_expected_sources(self):
+        expected = (
+            "vietnamworks",
+            "itviec",
+            "topcv",
+            "topdev",
+            "careerlink",
+            "timviec365",
+            "indeed",
+            "glints",
+            "careerviet",
+            "jobsgo",
+            "vieclam24h",
+            "123job",
+            "ybox",
+        )
+        assert CONFIGURED_PLATFORMS == expected
+        assert len(CONFIGURED_PLATFORMS) == 13
+
+    def test_coerce_vector_valid_and_edge_cases(self):
+        import numpy as np
+        from pgvector import Vector
+
+        assert _coerce_vector(None) is None
+        assert _coerce_vector([0.1, 2, -0.5]) == [0.1, 2.0, -0.5]
+        assert _coerce_vector((1, 2.5)) == [1.0, 2.5]
+        assert _coerce_vector(np.array([0.25, -0.75], dtype=np.float32)) == pytest.approx([0.25, -0.75])
+        assert _coerce_vector(Vector([0.5, 0.25])) == pytest.approx([0.5, 0.25])
+        assert _coerce_vector("[0.1,0.2,-0.3]") == [0.1, 0.2, -0.3]
+        assert _coerce_vector(" [ 1.5 , 2.5 ] ") == [1.5, 2.5]
+
+        for bad in (
+            "",
+            "   ",
+            "[]",
+            "not-a-vector",
+            "[0.1, abc]",
+            "[NaN, 0.1]",
+            "[inf]",
+            "[-inf]",
+            [],
+            (),
+            123,
+            3.14,
+            True,
+            {"a": 1},
+            [True, False],
+            [float("nan")],
+            [float("inf")],
+            np.array(1.0),
+            np.array([[1.0, 2.0]]),
+        ):
+            assert _coerce_vector(bad) is None
+
+    def test_get_crawl_summary_empty_db_zero_division_guard_and_single_conn(self, monkeypatch):
+        executed: List[Tuple[str, Any]] = []
+        conn_calls: List[dict] = []
+
+        def _conn(**kwargs):
+            conn_calls.append(kwargs)
+            return _FakeConn(
+                executed=executed,
+                fetchone_queue=[
+                    (0, 0, 0, 0, 0, 0, 0),
+                    (0, None, None, None, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                    tuple([0] * (len(CANONICAL_LOCATIONS) * 3)),
+                ],
+                fetchall_queue=[[], [], [], [], [], [], [], []],
+            )
+
+        storage = _make_mock_storage(monkeypatch, _conn)
+        summary = storage.get_crawl_summary()
+
+        assert len(conn_calls) == 1
+        assert conn_calls[0]["register_vec"] is False
+        assert conn_calls[0]["statement_timeout_ms"] == 10000
+
+        expected_top_keys = {
+            "generated_at",
+            "status_filter",
+            "overview",
+            "freshness",
+            "data_completeness",
+            "salary_stats",
+            "by_platform",
+            "by_level",
+            "by_location",
+            "by_role_category",
+            "by_employment_type",
+            "top_companies",
+            "top_skills",
+        }
+        assert set(summary.keys()) == expected_top_keys
+        assert summary["status_filter"] == "ALL"
+        assert summary["generated_at"].endswith("Z")
+
+        ov = summary["overview"]
+        assert ov["total_jobs"] == 0
+        assert ov["embedding_coverage_pct"] == 0.0
+        assert ov["active_platforms"] == 0
+        assert ov["configured_platforms"] == 13
+
+        assert summary["freshness"]["earliest_crawled_at"] is None
+        assert summary["freshness"]["latest_crawled_at"] is None
+        assert summary["freshness"]["latest_embedded_at"] is None
+        assert summary["freshness"]["daily_crawl_trend"] == []
+
+        for field in (
+            "with_salary_numeric",
+            "with_negotiable_salary",
+            "with_description",
+            "with_requirements",
+            "with_skills",
+            "with_posted_date",
+            "with_expired_date",
+            "with_company_logo",
+        ):
+            assert summary["data_completeness"][field] == {"count": 0, "pct": 0.0}
+
+        assert len(summary["by_platform"]) == 13
+        assert {p["platform"] for p in summary["by_platform"]} == set(CONFIGURED_PLATFORMS)
+        assert all(p["total"] == 0 and p["latest_crawled_at"] is None for p in summary["by_platform"])
+        assert [loc["value"] for loc in summary["by_location"]] == list(CANONICAL_LOCATIONS)
+        assert all(loc["total"] == 0 for loc in summary["by_location"])
+        assert summary["salary_stats"] == []
+        assert summary["top_companies"] == []
+        assert summary["top_skills"] == []
+
+    def test_get_crawl_summary_invalid_status_raises_before_db(self, monkeypatch):
+        storage = _make_mock_storage(
+            monkeypatch,
+            lambda **kw: (_ for _ in ()).throw(AssertionError("DB must not be opened on invalid status")),
+        )
+        with pytest.raises(ValueError):
+            storage.get_crawl_summary(status="INVALID")
 
 
 # ---------------------------------------------------------------------------

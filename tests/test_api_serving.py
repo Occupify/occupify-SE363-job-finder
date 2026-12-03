@@ -1,11 +1,14 @@
 import hashlib
 import io
+import math
 from datetime import datetime, timezone
 import docx
 import psycopg
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 import services.api_serving as api_mod
 from services.api_serving import (
     app,
@@ -16,7 +19,9 @@ from services.api_serving import (
     compute_final_score,
     compute_rule_score,
     JobSearchRequest,
+    _blend_vectors,
 )
+from services.storage import CONFIGURED_PLATFORMS
 from services.storage.cv_storage import CVFileStorage
 from services.storage.pgvector_storage import CANONICAL_LOCATIONS, normalize_job_status
 
@@ -193,6 +198,107 @@ def _sample_mixed_candidates():
     ]
 
 
+def _sample_crawl_summary(status="ALL", configured_platforms=None):
+    platforms = list(configured_platforms) if configured_platforms is not None else list(CONFIGURED_PLATFORMS)
+    by_platform = [
+        {
+            "platform": plat,
+            "total": 10 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
+            "recruiting": 8 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
+            "expired": 2 if plat == "vietnamworks" else 0,
+            "embedded": 10 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
+            "crawled_last_24h": 4 if plat == "vietnamworks" else (2 if plat == "itviec" else 0),
+            "latest_crawled_at": "2026-12-03T16:00:00Z" if plat in ("vietnamworks", "itviec") else None,
+        }
+        for plat in platforms
+    ]
+    return {
+        "generated_at": "2026-12-03T16:30:00Z",
+        "status_filter": normalize_job_status(status),
+        "overview": {
+            "total_jobs": 15,
+            "recruiting_jobs": 13,
+            "expired_jobs": 2,
+            "embedded_jobs": 15,
+            "unembedded_jobs": 0,
+            "embedding_coverage_pct": 100.0,
+            "total_companies": 7,
+            "active_platforms": 2,
+            "configured_platforms": len(platforms),
+        },
+        "freshness": {
+            "earliest_crawled_at": "2026-11-28T08:00:00Z",
+            "latest_crawled_at": "2026-12-03T16:00:00Z",
+            "latest_embedded_at": "2026-12-03T16:05:00Z",
+            "crawled_last_1h": 2,
+            "crawled_last_24h": 6,
+            "crawled_last_7d": 15,
+            "crawled_last_30d": 15,
+            "daily_crawl_trend": [
+                {"date": "2026-12-02", "total": 9, "recruiting": 7, "expired": 2},
+                {"date": "2026-12-03", "total": 6, "recruiting": 6, "expired": 0},
+            ],
+        },
+        "data_completeness": {
+            "with_salary_numeric": {"count": 12, "pct": 80.0},
+            "with_negotiable_salary": {"count": 3, "pct": 20.0},
+            "with_description": {"count": 15, "pct": 100.0},
+            "with_requirements": {"count": 14, "pct": 93.3},
+            "with_skills": {"count": 15, "pct": 100.0},
+            "with_posted_date": {"count": 11, "pct": 73.3},
+            "with_expired_date": {"count": 13, "pct": 86.7},
+            "with_company_logo": {"count": 10, "pct": 66.7},
+        },
+        "salary_stats": [
+            {
+                "currency": "VND",
+                "job_count": 10,
+                "min_salary": 15000000.0,
+                "max_salary": 65000000.0,
+                "avg_min_salary": 28000000.0,
+                "avg_max_salary": 45000000.0,
+            }
+        ],
+        "by_platform": by_platform,
+        "by_level": [
+            {"value": "Senior", "total": 8, "recruiting": 7, "expired": 1},
+            {"value": "Junior", "total": 7, "recruiting": 6, "expired": 1},
+        ],
+        "by_location": [
+            {"value": "Hồ Chí Minh", "total": 10, "recruiting": 9, "expired": 1},
+            {"value": "Hà Nội", "total": 5, "recruiting": 4, "expired": 1},
+        ],
+        "by_role_category": [{"value": "software", "count": 12}, {"value": "data", "count": 3}],
+        "by_employment_type": [{"value": "Full-time", "count": 15}],
+        "top_companies": [{"company_name": "Alpha Tech", "recruiting_jobs": 5, "total_jobs": 6}],
+        "top_skills": [{"skill": "Python", "count": 11}, {"skill": "FastAPI", "count": 7}],
+    }
+
+
+def _make_pdf_bytes(pages_text):
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    font_ref = writer._add_object(font)
+    for text in pages_text:
+        page = writer.add_blank_page(612, 792)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+        )
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET".encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
 class _FakeEmbedder:
     dim = 1024
 
@@ -201,14 +307,25 @@ class _FakeEmbedder:
 
 
 class _FakeStorage:
-    def __init__(self, rows=None, error=None, upsert_error=None, cv_save_error=None):
+    def __init__(
+        self,
+        rows=None,
+        error=None,
+        upsert_error=None,
+        cv_save_error=None,
+        crawl_summary_error=None,
+    ):
         self.rows = rows if rows is not None else _sample_candidates()
         self.error = error
         self.upsert_error = upsert_error
         self.cv_save_error = cv_save_error
+        self.crawl_summary_error = crawl_summary_error
         self.last_kwargs = None
+        self.last_crawl_summary_kwargs = None
         self.upserted_users = []
         self.saved_cvs = {}
+        self.updated_cv_profiles = []
+        self._cv_seq = 0
 
     def count(self):
         return len(self.rows)
@@ -237,19 +354,83 @@ class _FakeStorage:
     def save_user_cv(self, cv_record):
         if self.cv_save_error is not None:
             raise self.cv_save_error
+        self._cv_seq += 1
         record = dict(cv_record)
-        record.setdefault("uploaded_at", "2026-12-03T10:00:00+00:00")
+        record.setdefault("uploaded_at", f"2026-12-03T10:{self._cv_seq:02d}:00+00:00")
         self.saved_cvs[record["cv_id"]] = record
         return record["cv_id"]
 
+    def update_user_cv_profile(
+        self,
+        cv_id,
+        inferred_role="",
+        inferred_level="",
+        skills=None,
+        locations=None,
+        experience_years=None,
+        summary_text="",
+        raw_text_length=0,
+        embedding=None,
+        touch_uploaded_at=True,
+    ):
+        self.updated_cv_profiles.append(
+            {
+                "cv_id": cv_id,
+                "inferred_role": inferred_role,
+                "inferred_level": inferred_level,
+                "skills": skills,
+                "locations": locations,
+                "experience_years": experience_years,
+                "summary_text": summary_text,
+                "raw_text_length": raw_text_length,
+                "embedding": embedding,
+                "touch_uploaded_at": touch_uploaded_at,
+            }
+        )
+        rec = self.saved_cvs.get(cv_id)
+        if rec is None:
+            return False
+        if inferred_role:
+            rec["inferred_role"] = inferred_role
+        if inferred_level:
+            rec["inferred_level"] = inferred_level
+        if skills is not None:
+            rec["skills"] = skills
+        if locations is not None:
+            rec["locations"] = locations
+        if experience_years is not None:
+            rec["experience_years"] = experience_years
+        if summary_text:
+            rec["summary_text"] = summary_text
+        if raw_text_length:
+            rec["raw_text_length"] = raw_text_length
+        if embedding is not None:
+            rec["embedding"] = embedding
+        if touch_uploaded_at:
+            self._cv_seq += 1
+            rec["uploaded_at"] = f"2026-12-03T10:{self._cv_seq:02d}:00+00:00"
+            # Re-insert at end so insertion order reflects latest uploaded_at
+            self.saved_cvs.pop(cv_id)
+            self.saved_cvs[cv_id] = rec
+        return True
+
     def list_user_cvs(self, user_id, limit=50):
-        matches = [dict(r) for r in self.saved_cvs.values() if r.get("user_id") == user_id]
+        matches = []
+        for r in self.saved_cvs.values():
+            if r.get("user_id") == user_id:
+                item = dict(r)
+                item["has_embedding"] = bool(r.get("embedding"))
+                matches.append(item)
         matches.reverse()
         return matches[:limit]
 
     def get_user_cv(self, cv_id):
         rec = self.saved_cvs.get(cv_id)
         return dict(rec) if rec is not None else None
+
+    def get_latest_user_cv(self, user_id):
+        matches = [dict(r) for r in self.saved_cvs.values() if r.get("user_id") == user_id]
+        return matches[-1] if matches else None
 
     def find_user_cv_by_sha256(self, user_id, sha256):
         matches = [
@@ -262,9 +443,24 @@ class _FakeStorage:
     def count_user_cvs(self, user_id):
         return sum(1 for r in self.saved_cvs.values() if r.get("user_id") == user_id)
 
+    def get_crawl_summary(self, status="ALL", configured_platforms=None):
+        self.last_crawl_summary_kwargs = {
+            "status": status,
+            "configured_platforms": configured_platforms,
+        }
+        if self.crawl_summary_error is not None:
+            raise self.crawl_summary_error
+        return _sample_crawl_summary(status=status, configured_platforms=configured_platforms)
+
 
 class _FakeRanker:
+    def __init__(self):
+        self.last_candidate = None
+        self.last_jobs = None
+
     def rank(self, candidate, jobs, top_k=None):
+        self.last_candidate = dict(candidate)
+        self.last_jobs = list(jobs)
         ranked = []
         for idx, job in enumerate(reversed(jobs), start=1):
             item = dict(job)
@@ -277,13 +473,20 @@ class _FakeRanker:
 def test_openapi_routes_only_expose_api_jobs(monkeypatch):
     monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
     monkeypatch.setattr(api_mod, "storage", _FakeStorage())
+    app.openapi_schema = None
     client = TestClient(app)
     schema = client.get("/openapi.json").json()
     paths = set(schema["paths"].keys())
-    assert "/api/jobs/cv-search" in paths
+    assert "/api/jobs/cv" in paths
+    assert "post" in schema["paths"]["/api/jobs/cv"]
     assert "/api/jobs/search" in paths
+    assert "get" in schema["paths"]["/api/jobs/search"]
+    assert "post" not in schema["paths"]["/api/jobs/search"]
+    assert "/api/jobs/crawl-summary" in paths
+    assert "get" in schema["paths"]["/api/jobs/crawl-summary"]
     assert "/api/jobs/cvs" in paths
     assert "/api/jobs/cvs/{cv_id}" in paths
+    assert "/api/jobs/cv-search" not in paths
     assert "/api/v1/jobs/search" not in paths
     assert "/healthz" not in paths
     assert "/readyz" not in paths
@@ -592,10 +795,10 @@ def test_gateway_email_only_header_upserts_normalized_email(monkeypatch):
     assert r1.status_code == 200
     assert r1.json()["user_id"] == "alice.dev@gmail.com"
 
-    # Explicit non-guest fallback -> keeps explicit user_id while still upserting normalized email
+    # Client-supplied user_id MUST NEVER override gateway X-User-Email identity
     r2 = client.post("/api/jobs/search", json={"keyword": "Python", "user_id": "custom-42"}, headers=headers)
     assert r2.status_code == 200
-    assert r2.json()["user_id"] == "custom-42"
+    assert r2.json()["user_id"] == "alice.dev@gmail.com"
 
     assert len(fake_storage.upserted_users) == 2
     assert fake_storage.upserted_users[0] == {
@@ -1079,21 +1282,15 @@ def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypa
         assert enum_name in comps
         assert "enum" in comps[enum_name]
 
-    # /api/jobs/cv-search form fields use direct array-of-$ref for multi-choice dropdowns, and single $ref for status
-    cv_ref = schema["paths"]["/api/jobs/cv-search"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    # /api/jobs/cv-search and POST /api/jobs/search are hidden from Swagger UI; /api/jobs/cv is exposed
+    assert "/api/jobs/cv-search" not in schema["paths"]
+    assert "post" not in schema["paths"]["/api/jobs/search"]
+    cv_ref = schema["paths"]["/api/jobs/cv"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
     cv_props = comps[cv_ref.split("/")[-1]]["properties"]
-    for field_name, enum_name in (
-        ("location", "JobLocationFilter"),
-        ("level", "JobLevelFilter"),
-        ("platform", "JobPlatformFilter"),
-    ):
-        assert "anyOf" not in cv_props[field_name]
-        assert cv_props[field_name]["type"] == "array"
-        assert cv_props[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
-    assert "anyOf" not in cv_props["status"]
-    assert cv_props["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
+    assert "file" in cv_props
+    assert "user_id" in cv_props
 
-    # GET /api/jobs/search query params also expose direct array-of-$ref for multi-choice filters and single $ref for status
+    # GET /api/jobs/search query params expose direct array-of-$ref for multi-choice filters, single $ref for status, and use_cv/cv_id
     get_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/search"]["get"]["parameters"]}
     for field_name, enum_name in (
         ("location", "JobLocationFilter"),
@@ -1105,6 +1302,13 @@ def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypa
         assert get_params[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
     assert "anyOf" not in get_params["status"]
     assert get_params["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
+    assert "use_cv" in get_params
+    assert "cv_id" in get_params
+
+    # GET /api/jobs/crawl-summary exposes JobStatusFilter with default ALL
+    cs_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/crawl-summary"]["get"]["parameters"]}
+    assert "anyOf" not in cs_params["status"]
+    assert cs_params["status"]["$ref"] == "#/components/schemas/JobStatusFilter"
 
     # Empty strings in multipart form (Swagger "Send empty value") map cleanly to None
     fake_storage = _FakeStorage(_sample_candidates())
@@ -1700,7 +1904,7 @@ def test_openapi_schema_locations_platforms_and_strict_defaults():
     assert len(plat_enum) == 14
     assert plat_enum[0] == "all"
 
-    # GET /api/jobs/search params: array of $ref without anyOf, strict_filters defaults to True
+    # GET /api/jobs/search params: array of $ref without anyOf, strict_filters defaults to True, use_cv defaults to False
     get_params = {p["name"]: p["schema"] for p in schema["paths"]["/api/jobs/search"]["get"]["parameters"]}
     for field_name, enum_name in (
         ("location", "JobLocationFilter"),
@@ -1711,19 +1915,595 @@ def test_openapi_schema_locations_platforms_and_strict_defaults():
         assert get_params[field_name]["type"] == "array"
         assert get_params[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
     assert get_params["strict_filters"]["default"] is True
+    assert get_params["use_cv"]["default"] is False
+    assert "cv_id" in get_params
 
-    # POST /api/jobs/cv-search form fields: array of $ref without anyOf, strict_filters defaults to True
-    cv_ref = schema["paths"]["/api/jobs/cv-search"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
-    cv_props = comps[cv_ref.split("/")[-1]]["properties"]
-    for field_name, enum_name in (
-        ("location", "JobLocationFilter"),
-        ("level", "JobLevelFilter"),
-        ("platform", "JobPlatformFilter"),
-    ):
-        assert "anyOf" not in cv_props[field_name]
-        assert cv_props[field_name]["type"] == "array"
-        assert cv_props[field_name]["items"] == {"$ref": f"#/components/schemas/{enum_name}"}
-    assert cv_props["strict_filters"]["default"] is True
+    # POST /api/jobs/cv and GET /api/jobs/crawl-summary are visible; legacy POST /api/jobs/cv-search & POST /api/jobs/search are hidden
+    assert "/api/jobs/cv" in schema["paths"]
+    assert "post" in schema["paths"]["/api/jobs/cv"]
+    assert "/api/jobs/crawl-summary" in schema["paths"]
+    assert "get" in schema["paths"]["/api/jobs/crawl-summary"]
+    assert "/api/jobs/cv-search" not in schema["paths"]
+    assert "post" not in schema["paths"]["/api/jobs/search"]
 
-    # JobSearchRequest JSON schema strict_filters default is True
-    assert comps["JobSearchRequest"]["properties"]["strict_filters"]["default"] is True
+
+# ---------------------------------------------------------------------------
+# Wave 2: POST /api/jobs/cv, Hybrid GET /api/jobs/search, GET /api/jobs/crawl-summary
+# ---------------------------------------------------------------------------
+
+
+def test_blend_vectors_math_and_edge_cases():
+    # 1. query_vec=None -> 100% L2-normalized CV vector
+    cv_only = _blend_vectors([3.0, 4.0], None)
+    assert cv_only == pytest.approx([0.6, 0.8], abs=1e-6)
+    assert math.sqrt(sum(x * x for x in cv_only)) == pytest.approx(1.0, abs=1e-6)
+
+    # 2. Both vectors provided -> exact 50/50 L2-normalized midpoint regardless of input magnitudes
+    blended = _blend_vectors([3.0, 0.0], [0.0, 4.0])
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    assert blended == pytest.approx([inv_sqrt2, inv_sqrt2], abs=1e-6)
+    assert math.sqrt(sum(x * x for x in blended)) == pytest.approx(1.0, abs=1e-6)
+
+    # 3. Opposite vectors (zero-norm midpoint) -> safely falls back to L2-normalized query_vec
+    opposite = _blend_vectors([2.0, 0.0], [-5.0, 0.0])
+    assert opposite == pytest.approx([-1.0, 0.0], abs=1e-6)
+
+    # 4. Dimension mismatch -> HTTP 422
+    with pytest.raises(HTTPException) as exc_dim:
+        _blend_vectors([1.0, 0.0, 0.0], [1.0, 0.0])
+    assert exc_dim.value.status_code == 422
+
+    # 5. Empty or zero-norm CV vector -> HTTP 422
+    with pytest.raises(HTTPException) as exc_empty:
+        _blend_vectors([], None)
+    assert exc_empty.value.status_code == 422
+
+    with pytest.raises(HTTPException) as exc_zero:
+        _blend_vectors([0.0, 0.0], None)
+    assert exc_zero.value.status_code == 422
+
+    # 6. Empty query_vec -> HTTP 422
+    with pytest.raises(HTTPException) as exc_q_empty:
+        _blend_vectors([1.0, 0.0], [])
+    assert exc_q_empty.value.status_code == 422
+
+    # 7. NaN, +Inf, -Inf, and zero-norm in cv_vec or query_vec (including both zero-norm) -> HTTP 422
+    invalid_vecs = [
+        [float("nan"), 1.0],
+        [float("inf"), 1.0],
+        [float("-inf"), 1.0],
+        [0.0, 0.0],
+    ]
+    for bad_vec in invalid_vecs:
+        with pytest.raises(HTTPException) as exc_cv_only:
+            _blend_vectors(bad_vec, None)
+        assert exc_cv_only.value.status_code == 422
+
+        with pytest.raises(HTTPException) as exc_cv_bad:
+            _blend_vectors(bad_vec, [1.0, 0.0])
+        assert exc_cv_bad.value.status_code == 422
+
+        with pytest.raises(HTTPException) as exc_q_bad:
+            _blend_vectors([1.0, 0.0], bad_vec)
+        assert exc_q_bad.value.status_code == 422
+
+    with pytest.raises(HTTPException) as exc_both_zero:
+        _blend_vectors([0.0, 0.0], [0.0, 0.0])
+    assert exc_both_zero.value.status_code == 422
+
+
+def test_upload_cv_happy_path_pdf_txt_and_deduplication(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    client = TestClient(app)
+
+    headers = {"X-User-Id": "usr-upload-1", "X-User-Email": "u1@example.com", "X-User-Role": "CANDIDATE"}
+    cv_bytes = (
+        "Tran Van B - Senior Python Backend Engineer\n"
+        "Location: Ho Chi Minh City\n"
+        "Skills: Python, FastAPI, PostgreSQL, Docker, Kafka\n"
+        "Experience: 5 years building high-throughput APIs.\n"
+    ).encode("utf-8")
+    expected_sha = hashlib.sha256(cv_bytes).hexdigest()
+
+    # 1. TXT happy path
+    r1 = client.post(
+        "/api/jobs/cv",
+        files={"file": ("resume.txt", cv_bytes, "text/plain")},
+        data={"user_id": "ignored-by-header"},
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    cv_id = b1["cv_id"]
+    assert b1["user_id"] == "usr-upload-1"
+    assert b1["original_filename"] == "resume.txt"
+    assert b1["size_bytes"] == len(cv_bytes)
+    assert b1["sha256"] == expected_sha
+    assert b1["deduplicated"] is False
+    assert b1["embedding_ready"] is True
+    assert b1["vector_dim"] == 1024
+    assert "Python" in b1["extracted_profile"]["skills"]
+    assert b1["extracted_profile"]["experience_years"] == 5.0
+    assert "Hồ Chí Minh" in b1["extracted_profile"]["locations"]
+    assert b1["extracted_profile"]["raw_text_length"] > 0
+
+    stored_row = fake_storage.saved_cvs[cv_id]
+    assert len(stored_row["embedding"]) == 1024
+    assert stored_row["locations"] == b1["extracted_profile"]["locations"]
+    assert stored_row["experience_years"] == 5.0
+    assert stored_row["raw_text_length"] == b1["extracted_profile"]["raw_text_length"]
+
+    # GET /api/jobs/cvs reports has_embedding=True
+    r_list = client.get("/api/jobs/cvs", headers=headers)
+    assert r_list.status_code == 200
+    assert r_list.json()["cvs"][0]["has_embedding"] is True
+
+    # 2. Exact SHA-256 deduplication -> reuses cv_id, calls update_user_cv_profile(..., touch_uploaded_at=True)
+    r_dup = client.post(
+        "/api/jobs/cv",
+        files={"file": ("resume_copy.txt", cv_bytes, "text/plain")},
+        headers=headers,
+    )
+    assert r_dup.status_code == 200
+    b_dup = r_dup.json()
+    assert b_dup["cv_id"] == cv_id
+    assert b_dup["deduplicated"] is True
+    assert b_dup["embedding_ready"] is True
+    assert b_dup["vector_dim"] == 1024
+    assert len(fake_storage.saved_cvs) == 1
+    assert len(fake_storage.updated_cv_profiles) == 1
+    assert fake_storage.updated_cv_profiles[0]["cv_id"] == cv_id
+    assert fake_storage.updated_cv_profiles[0]["touch_uploaded_at"] is True
+    assert len(fake_storage.updated_cv_profiles[0]["embedding"]) == 1024
+
+    # 3. Valid PDF happy path
+    pdf_bytes = _make_pdf_bytes(
+        ["Senior Data Engineer 4 years experience Python SQL Airflow Spark in Ha Noi"]
+    )
+    r_pdf = client.post(
+        "/api/jobs/cv",
+        files={"file": ("data_cv.pdf", pdf_bytes, "application/pdf")},
+        headers=headers,
+    )
+    assert r_pdf.status_code == 200
+    b_pdf = r_pdf.json()
+    assert b_pdf["cv_id"] != cv_id
+    assert b_pdf["deduplicated"] is False
+    assert b_pdf["embedding_ready"] is True
+    assert b_pdf["vector_dim"] == 1024
+    assert "Python" in b_pdf["extracted_profile"]["skills"]
+    assert "Hà Nội" in b_pdf["extracted_profile"]["locations"]
+
+
+def test_upload_cv_validation_quota_and_orphan_cleanup(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path / "quota", max_per_user=1, max_total_bytes=10_000)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    client = TestClient(app)
+
+    # 413 oversized
+    oversized = b"A" * (5 * 1024 * 1024 + 5)
+    assert client.post("/api/jobs/cv", files={"file": ("big.txt", oversized, "text/plain")}).status_code == 413
+
+    # 415 unsupported extension & spoofed PDF
+    assert client.post("/api/jobs/cv", files={"file": ("img.png", b"\x89PNG\r\n", "image/png")}).status_code == 415
+    assert client.post("/api/jobs/cv", files={"file": ("bad.pdf", b"not-a-pdf", "application/pdf")}).status_code == 415
+
+    # 422 empty/whitespace
+    assert client.post("/api/jobs/cv", files={"file": ("empty.txt", b"   \n\t ", "text/plain")}).status_code == 422
+
+    # 429 per-user quota exceeded on second distinct CV
+    r_ok = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv1.txt", b"Senior Python Backend Developer 4 years FastAPI", "text/plain")},
+        headers={"X-User-Id": "u-quota"},
+    )
+    assert r_ok.status_code == 200
+    r_429 = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv2.txt", b"Staff Go Developer 6 years Kubernetes gRPC", "text/plain")},
+        headers={"X-User-Id": "u-quota"},
+    )
+    assert r_429.status_code == 429
+
+    # 429 total-bytes quota exceeded via CVQuotaExceededError
+    tiny_store = CVFileStorage(tmp_path / "tiny", max_per_user=10, max_total_bytes=10)
+    monkeypatch.setattr(api_mod, "cv_storage", tiny_store)
+    r_tiny = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv_tiny.txt", b"Python FastAPI developer with 3 years experience", "text/plain")},
+        headers={"X-User-Id": "u-tiny"},
+    )
+    assert r_tiny.status_code == 429
+
+    # 503 DB write failure cleans up orphaned file on disk
+    orphan_dir = tmp_path / "orphan"
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(orphan_dir))
+    monkeypatch.setattr(api_mod, "storage", _FakeStorage(cv_save_error=RuntimeError("db write crash")))
+    r_503 = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv_fail.txt", b"Python Backend Developer 3 years Docker", "text/plain")},
+        headers={"X-User-Id": "u-fail"},
+    )
+    assert r_503.status_code == 503
+    assert [p for p in orphan_dir.rglob("*") if p.is_file()] == []
+
+    # 503 uninitialized services
+    monkeypatch.setattr(api_mod, "embedder", None)
+    assert client.post("/api/jobs/cv", files={"file": ("cv.txt", b"Python dev", "text/plain")}).status_code == 503
+
+
+def test_hybrid_search_use_cv_auto_latest_blended_vector_and_explicit_filters_only(monkeypatch, tmp_path):
+    class _DistinctEmbedder:
+        dim = 4
+
+        def embed_query(self, query: str):
+            if "Go Kubernetes" in query:
+                return [0.0, 4.0, 0.0, 0.0]
+            return [3.0, 0.0, 0.0, 0.0]
+
+    fake_storage = _FakeStorage(rows=_sample_candidates())
+    fake_ranker = _FakeRanker()
+    monkeypatch.setattr(api_mod, "embedder", _DistinctEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", fake_ranker)
+    client = TestClient(app)
+
+    headers = {"X-User-Id": "usr-hybrid", "X-User-Role": "CANDIDATE"}
+    cv_bytes = (
+        "Nguyen Van A - Senior Python Backend Engineer\n"
+        "Location: Ho Chi Minh City\n"
+        "Skills: Python, FastAPI, Docker, PostgreSQL\n"
+        "Experience: 5 years experience building APIs.\n"
+    ).encode("utf-8")
+    r_up = client.post("/api/jobs/cv", files={"file": ("cv.txt", cv_bytes, "text/plain")}, headers=headers)
+    assert r_up.status_code == 200
+    cv_id = r_up.json()["cv_id"]
+
+    # 1. GET /api/jobs/search?use_cv=true (no q) -> cv_only, 100% normalized CV vector, NO auto-injected SQL filters, XGBRanker ON by default
+    r_cv_only = client.get("/api/jobs/search", params={"use_cv": "true", "top_k": "2"}, headers=headers)
+    assert r_cv_only.status_code == 200
+    b_cv = r_cv_only.json()
+    assert b_cv["used_cv"] is True
+    assert b_cv["cv_id"] == cv_id
+    assert b_cv["search_mode"] == "cv_only"
+    assert b_cv["cv_profile"] is not None
+    assert "Python" in b_cv["cv_profile"]["skills"]
+    assert b_cv["ranking_model"] == "xgb_ranker"
+    assert fake_storage.last_kwargs["query_vector"] == pytest.approx([1.0, 0.0, 0.0, 0.0], abs=1e-6)
+    # CRITICAL (User A3): CV inferred location ("Hồ Chí Minh") & level ("Senior") MUST NOT be auto-injected into SQL!
+    assert fake_storage.last_kwargs["locations"] is None
+    assert fake_storage.last_kwargs["level"] is None
+    assert fake_storage.last_kwargs["platforms"] is None
+    assert b_cv["target_locations"] == []
+    assert b_cv["target_levels"] == []
+    # XGBRanker received CV skills & experience
+    assert "Python" in fake_ranker.last_candidate["skills"]
+    assert fake_ranker.last_candidate["experience_years"] == 5.0
+
+    # 2. GET /api/jobs/search?use_cv=true&q=Go+Kubernetes + explicit filters -> hybrid_cv_keyword, 50/50 blended vector, ONLY explicit SQL filters
+    r_hybrid = client.get(
+        "/api/jobs/search",
+        params={
+            "use_cv": "true",
+            "q": "Go Kubernetes",
+            "location": "Hà Nội",
+            "level": "Middle",
+            "platform": "itviec",
+            "top_k": "2",
+        },
+        headers=headers,
+    )
+    assert r_hybrid.status_code == 200
+    b_hyb = r_hybrid.json()
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    assert b_hyb["used_cv"] is True
+    assert b_hyb["cv_id"] == cv_id
+    assert b_hyb["search_mode"] == "hybrid_cv_keyword"
+    assert b_hyb["target_role"] == "Go Kubernetes"
+    assert b_hyb["target_locations"] == ["Hà Nội"]
+    assert b_hyb["target_levels"] == ["Middle"]
+    assert b_hyb["target_platforms"] == ["itviec"]
+    assert b_hyb["ranking_model"] == "xgb_ranker"
+    assert fake_storage.last_kwargs["query_vector"] == pytest.approx([inv_sqrt2, inv_sqrt2, 0.0, 0.0], abs=1e-6)
+    assert fake_storage.last_kwargs["locations"] == ["Hà Nội"]
+    assert fake_storage.last_kwargs["level"] == "Middle"
+    assert fake_storage.last_kwargs["platforms"] == ["itviec"]
+
+    # 3. Opt-out XGBRanker with use_reranker=false
+    r_no_rerank = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "use_reranker": "false", "top_k": "2"},
+        headers=headers,
+    )
+    assert r_no_rerank.status_code == 200
+    assert r_no_rerank.json()["ranking_model"] == "cosine_similarity"
+
+    # 4. use_cv=false preserves keyword_only / filter_only and default use_reranker=False
+    r_kw = client.get("/api/jobs/search", params={"q": "Go Kubernetes", "use_cv": "false"}, headers=headers)
+    assert r_kw.status_code == 200
+    b_kw = r_kw.json()
+    assert b_kw["used_cv"] is False
+    assert b_kw["cv_id"] is None
+    assert b_kw["cv_profile"] is None
+    assert b_kw["search_mode"] == "keyword_only"
+    assert b_kw["ranking_model"] == "cosine_similarity"
+
+    r_filt = client.get("/api/jobs/search", params={"location": "Hồ Chí Minh"}, headers=headers)
+    assert r_filt.status_code == 200
+    b_filt = r_filt.json()
+    assert b_filt["used_cv"] is False
+    assert b_filt["search_mode"] == "filter_only"
+    assert b_filt["ranking_model"] == "cosine_similarity"
+
+
+def test_hybrid_search_specific_cv_id_idor_guard_admin_bypass_and_404_no_cv(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    user_a = {"X-User-Id": "user-A", "X-User-Role": "CANDIDATE"}
+    user_b = {"X-User-Id": "user-B", "X-User-Role": "CANDIDATE"}
+    admin = {"X-User-Id": "admin-1", "X-User-Role": "ADMIN"}
+
+    r1 = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv1.txt", b"Junior Python Developer 1 year FastAPI", "text/plain")},
+        headers=user_a,
+    )
+    r2 = client.post(
+        "/api/jobs/cv",
+        files={"file": ("cv2.txt", b"Senior Go Backend Engineer 6 years Kubernetes", "text/plain")},
+        headers=user_a,
+    )
+    cv_1 = r1.json()["cv_id"]
+    cv_2 = r2.json()["cv_id"]
+
+    # Latest CV selected automatically -> cv_2
+    r_latest = client.get("/api/jobs/search", params={"use_cv": "true"}, headers=user_a)
+    assert r_latest.status_code == 200
+    assert r_latest.json()["cv_id"] == cv_2
+
+    # Explicit cv_id -> cv_1
+    r_specific = client.get("/api/jobs/search", params={"use_cv": "true", "cv_id": cv_1}, headers=user_a)
+    assert r_specific.status_code == 200
+    assert r_specific.json()["cv_id"] == cv_1
+
+    # Cross-user IDOR blocked with 404
+    r_idor = client.get("/api/jobs/search", params={"use_cv": "true", "cv_id": cv_1}, headers=user_b)
+    assert r_idor.status_code == 404
+
+    # ADMIN bypass allowed when gateway identity header is present -> 200
+    r_admin = client.get("/api/jobs/search", params={"use_cv": "true", "cv_id": cv_1}, headers=admin)
+    assert r_admin.status_code == 200
+    assert r_admin.json()["cv_id"] == cv_1
+
+    r_admin_email = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "cv_id": cv_1},
+        headers={"X-User-Email": "admin@test.com", "X-User-Role": "ADMIN"},
+    )
+    assert r_admin_email.status_code == 200
+    assert r_admin_email.json()["cv_id"] == cv_1
+
+    # Spoofed X-User-Role: ADMIN WITHOUT X-User-Id / X-User-Email CANNOT bypass ownership -> 404
+    r_spoof_admin = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "cv_id": cv_1},
+        headers={"X-User-Role": "ADMIN"},
+    )
+    assert r_spoof_admin.status_code == 404
+
+    # X-User-Email gateway identity CANNOT be overridden by client ?user_id=victim -> 404 (latest & explicit cv_id)
+    attacker_email = {"X-User-Email": "attacker@test.com"}
+    r_email_latest_idor = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "user_id": "user-A"},
+        headers=attacker_email,
+    )
+    assert r_email_latest_idor.status_code == 404
+
+    r_email_cvid_idor = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "user_id": "user-A", "cv_id": cv_1},
+        headers=attacker_email,
+    )
+    assert r_email_cvid_idor.status_code == 404
+
+    # User with no CV uploaded yet -> 404
+    r_no_cv = client.get("/api/jobs/search", params={"use_cv": "true"}, headers=user_b)
+    assert r_no_cv.status_code == 404
+    assert "POST /api/jobs/cv" in r_no_cv.json()["detail"]
+
+    # Unknown cv_id -> 404
+    assert client.get("/api/jobs/search", params={"use_cv": "true", "cv_id": "missing-id"}, headers=user_a).status_code == 404
+
+
+def test_hybrid_search_lazy_reembedding_fallback_for_legacy_cv(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    cv_store = CVFileStorage(tmp_path)
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+    monkeypatch.setattr(api_mod, "ranker", None)
+    client = TestClient(app)
+
+    # 1. Legacy row with metadata text but embedding=None -> lazily embeds and backfills with touch_uploaded_at=False
+    fake_storage.saved_cvs["legacy-meta"] = {
+        "cv_id": "legacy-meta",
+        "user_id": "u-legacy",
+        "original_filename": "old.txt",
+        "stored_path": "u-legacy/missing.txt",
+        "content_type": "text/plain",
+        "file_size": 120,
+        "sha256": "a" * 64,
+        "inferred_role": "software",
+        "inferred_level": "Senior",
+        "skills": "Python, FastAPI, PostgreSQL",
+        "locations": ["Hồ Chí Minh"],
+        "experience_years": 4.0,
+        "summary_text": "Senior Python engineer",
+        "raw_text_length": 120,
+        "embedding": None,
+    }
+    r1 = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "cv_id": "legacy-meta"},
+        headers={"X-User-Id": "u-legacy"},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["cv_id"] == "legacy-meta"
+    assert len(fake_storage.updated_cv_profiles) == 1
+    assert fake_storage.updated_cv_profiles[0]["touch_uploaded_at"] is False
+    assert len(fake_storage.saved_cvs["legacy-meta"]["embedding"]) == 1024
+
+    # 2. Legacy row with empty metadata text and embedding=None, but valid file on disk -> re-parses disk file & backfills
+    saved = cv_store.save_cv(
+        b"Data Scientist with 3 years Python PyTorch NLP experience in Ha Noi",
+        "u-legacy",
+        "disk_legacy.txt",
+        "text/plain",
+    )
+    fake_storage.saved_cvs[saved["cv_id"]] = {
+        **saved,
+        "inferred_role": "",
+        "inferred_level": "",
+        "skills": "",
+        "locations": [],
+        "experience_years": None,
+        "summary_text": "",
+        "raw_text_length": 0,
+        "embedding": None,
+    }
+    r2 = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "cv_id": saved["cv_id"]},
+        headers={"X-User-Id": "u-legacy"},
+    )
+    assert r2.status_code == 200
+    assert "Python" in r2.json()["cv_profile"]["skills"]
+    assert len(fake_storage.saved_cvs[saved["cv_id"]]["embedding"]) == 1024
+
+    # 3. Legacy row with no embedding, no text, and missing disk file -> 422
+    fake_storage.saved_cvs["unusable-cv"] = {
+        "cv_id": "unusable-cv",
+        "user_id": "u-legacy",
+        "original_filename": "gone.txt",
+        "stored_path": "u-legacy/does_not_exist.txt",
+        "content_type": "text/plain",
+        "file_size": 10,
+        "sha256": "b" * 64,
+        "inferred_role": "",
+        "inferred_level": "",
+        "skills": "",
+        "locations": [],
+        "experience_years": None,
+        "summary_text": "",
+        "raw_text_length": 0,
+        "embedding": None,
+    }
+    r3 = client.get(
+        "/api/jobs/search",
+        params={"use_cv": "true", "cv_id": "unusable-cv"},
+        headers={"X-User-Id": "u-legacy"},
+    )
+    assert r3.status_code == 422
+
+
+def test_crawl_summary_endpoint_all_recruiting_expired_422_and_503(monkeypatch):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    client = TestClient(app)
+
+    # 1. Default status=ALL
+    r_all = client.get("/api/jobs/crawl-summary")
+    assert r_all.status_code == 200
+    b_all = r_all.json()
+    assert b_all["status_filter"] == "ALL"
+    assert b_all["overview"]["total_jobs"] == 15
+    assert b_all["overview"]["configured_platforms"] == len(CONFIGURED_PLATFORMS)
+    assert len(b_all["by_platform"]) == len(CONFIGURED_PLATFORMS)
+    assert b_all["freshness"]["crawled_last_24h"] == 6
+    assert b_all["data_completeness"]["with_skills"]["pct"] == 100.0
+    assert b_all["salary_stats"][0]["currency"] == "VND"
+    assert b_all["top_companies"][0]["company_name"] == "Alpha Tech"
+    assert b_all["top_skills"][0]["skill"] == "Python"
+    assert fake_storage.last_crawl_summary_kwargs["status"] == "ALL"
+    assert fake_storage.last_crawl_summary_kwargs["configured_platforms"] == list(CONFIGURED_PLATFORMS)
+
+    # 2. Explicit RECRUITING and EXPIRED
+    r_rec = client.get("/api/jobs/crawl-summary", params={"status": "RECRUITING"})
+    assert r_rec.status_code == 200
+    assert r_rec.json()["status_filter"] == "RECRUITING"
+    assert fake_storage.last_crawl_summary_kwargs["status"] == "RECRUITING"
+
+    r_exp = client.get("/api/jobs/crawl-summary", params={"status": "EXPIRED"})
+    assert r_exp.status_code == 200
+    assert r_exp.json()["status_filter"] == "EXPIRED"
+    assert fake_storage.last_crawl_summary_kwargs["status"] == "EXPIRED"
+
+    # 3. Invalid status -> 422
+    assert client.get("/api/jobs/crawl-summary", params={"status": "INVALID"}).status_code == 422
+
+    # 4. DB outage -> 503 without leaking raw error
+    monkeypatch.setattr(
+        api_mod,
+        "storage",
+        _FakeStorage(crawl_summary_error=psycopg.OperationalError("secret pg host refused")),
+    )
+    r_503 = client.get("/api/jobs/crawl-summary")
+    assert r_503.status_code == 503
+    assert "secret pg host" not in r_503.json()["detail"]
+
+    # 5. Uninitialized storage -> 503
+    monkeypatch.setattr(api_mod, "storage", None)
+    assert client.get("/api/jobs/crawl-summary").status_code == 503
+
+
+def test_legacy_hidden_routes_still_work_and_persist_embedding(monkeypatch, tmp_path):
+    fake_storage = _FakeStorage()
+    monkeypatch.setattr(api_mod, "embedder", _FakeEmbedder())
+    monkeypatch.setattr(api_mod, "storage", fake_storage)
+    monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+    monkeypatch.setattr(api_mod, "cv_storage", CVFileStorage(tmp_path))
+    monkeypatch.setattr(api_mod, "ranker", None)
+    app.openapi_schema = None
+    client = TestClient(app)
+
+    spec = client.get("/api/jobs/openapi.json").json()
+    assert "/api/jobs/cv-search" not in spec["paths"]
+    assert "post" not in spec["paths"]["/api/jobs/search"]
+
+    # Both hidden routes still execute cleanly and return 200
+    r_post_search = client.post("/api/jobs/search", json={"keyword": "Python"})
+    assert r_post_search.status_code == 200
+    assert r_post_search.json()["search_mode"] == "keyword_only"
+
+    r_cv_search = client.post(
+        "/api/jobs/cv-search",
+        files={"file": ("legacy.txt", b"Senior Python FastAPI Engineer 5 years in Ho Chi Minh City", "text/plain")},
+        headers={"X-User-Id": "u-legacy-route"},
+    )
+    assert r_cv_search.status_code == 200
+    cv_id = r_cv_search.json()["cv_id"]
+    assert cv_id is not None
+    saved = fake_storage.saved_cvs[cv_id]
+    assert len(saved["embedding"]) == 1024
+    assert saved["experience_years"] == 5.0
+    assert "Hồ Chí Minh" in saved["locations"]
+    assert saved["raw_text_length"] > 0

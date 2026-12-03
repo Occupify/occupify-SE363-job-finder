@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """[Serving Layer] REST API Gateway for Real-time Job Search & CV Recommendation.
 
-Exposes job search & CV storage endpoints strictly under /api/jobs/**:
-- POST /api/jobs/cv-search: Multipart CV upload (.pdf/.docx/.txt) + persistent storage + pgvector KNN + XGBRanker
-- POST /api/jobs/search & GET /api/jobs/search: Keyword search + structured SQL filters (incl. status)
+Exposes job search, CV upload/storage, and crawl analytics endpoints under /api/jobs/**:
+- POST /api/jobs/cv: Multipart CV upload (.pdf/.docx/.txt) + profile extraction + embedding + persistent storage
+- GET /api/jobs/search: Hybrid CV + keyword + structured SQL filter search with optional XGBRanker re-ranking
+- GET /api/jobs/crawl-summary: Aggregate crawl analytics across platforms, freshness, completeness, and market stats
+- GET /api/jobs/filters: Live available filter options and job counts
 - GET /api/jobs/cvs & GET /api/jobs/cvs/{cv_id}: Persisted user CV listing and download
+- Legacy hidden routes: POST /api/jobs/cv-search, POST /api/jobs/search, POST /api/v1/jobs/search
 """
 
 from datetime import datetime
 from enum import Enum
 import logging
+import math
 from pathlib import Path
 import re
-from typing import Annotated, List, Dict, Any, Literal, Optional, Union
+from typing import Annotated, List, Dict, Any, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
 import psycopg
@@ -22,6 +26,7 @@ from fastapi.responses import RedirectResponse, Response
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, WithJsonSchema, field_validator
 
 from services.embedder import JobEmbedder
+from services.storage import CONFIGURED_PLATFORMS
 from services.storage.cv_storage import CVFileStorage, CVQuotaExceededError
 from services.storage.pgvector_storage import (
     PgVectorStorage,
@@ -193,7 +198,7 @@ def _resolve_and_track_gateway_user(
                 )
             except Exception as exc:
                 logger.warning("Failed to upsert gateway email user '%s': %s", email_norm[:64], exc)
-        return clean_fallback if (clean_fallback and clean_fallback != "guest") else email_user_id
+        return email_user_id
 
     return clean_fallback or "guest"
 
@@ -428,11 +433,37 @@ class JobMatchItem(BaseModel):
     final_rank: Optional[int] = Field(None, description="Alias for rank")
 
 
+class ExtractedCVProfile(BaseModel):
+    inferred_role: Optional[str] = None
+    inferred_level: Optional[str] = None
+    skills: List[str] = Field(default_factory=list)
+    locations: List[str] = Field(default_factory=list)
+    experience_years: Optional[float] = None
+    summary_text: str = ""
+    raw_text_length: int = 0
+
+
+class CVUploadResponse(BaseModel):
+    cv_id: str
+    user_id: str
+    original_filename: str
+    size_bytes: int
+    sha256: str
+    deduplicated: bool = False
+    embedding_ready: bool = True
+    vector_dim: int
+    extracted_profile: ExtractedCVProfile
+
+
 class JobSearchResponse(BaseModel):
     user_id: str
     total_matches: int
     query_text: str
     status_filter: str = "RECRUITING"
+    used_cv: bool = False
+    cv_id: Optional[str] = None
+    search_mode: str = "filter_only"
+    cv_profile: Optional[ExtractedCVProfile] = None
     target_role: Optional[str] = None
     target_level: Optional[str] = None
     target_levels: List[str] = []
@@ -469,13 +500,121 @@ class CVMetadataItem(BaseModel):
     inferred_role: Optional[str] = None
     inferred_level: Optional[str] = None
     skills: List[str] = Field(default_factory=list)
+    has_embedding: bool = False
     uploaded_at: Optional[str] = None
+
+
+UserCVMetadataItem = CVMetadataItem
 
 
 class UserCVListResponse(BaseModel):
     user_id: str
     total: int
     cvs: List[CVMetadataItem]
+
+
+class CrawlOverview(BaseModel):
+    total_jobs: int
+    recruiting_jobs: int
+    expired_jobs: int
+    embedded_jobs: int
+    unembedded_jobs: int
+    embedding_coverage_pct: float
+    total_companies: int
+    active_platforms: int
+    configured_platforms: int
+
+
+class DailyCrawlTrendItem(BaseModel):
+    date: str
+    total: int
+    recruiting: int
+    expired: int
+
+
+class CrawlFreshness(BaseModel):
+    earliest_crawled_at: Optional[str] = None
+    latest_crawled_at: Optional[str] = None
+    latest_embedded_at: Optional[str] = None
+    crawled_last_1h: int = 0
+    crawled_last_24h: int = 0
+    crawled_last_7d: int = 0
+    crawled_last_30d: int = 0
+    daily_crawl_trend: List[DailyCrawlTrendItem] = Field(default_factory=list)
+
+
+class CompletenessMetric(BaseModel):
+    count: int
+    pct: float
+
+
+class CrawlDataCompleteness(BaseModel):
+    with_salary_numeric: CompletenessMetric
+    with_negotiable_salary: CompletenessMetric
+    with_description: CompletenessMetric
+    with_requirements: CompletenessMetric
+    with_skills: CompletenessMetric
+    with_posted_date: CompletenessMetric
+    with_expired_date: CompletenessMetric
+    with_company_logo: CompletenessMetric
+
+
+class SalaryStatItem(BaseModel):
+    currency: str
+    job_count: int
+    min_salary: float
+    max_salary: float
+    avg_min_salary: Optional[float] = None
+    avg_max_salary: Optional[float] = None
+
+
+class PlatformCrawlSummaryItem(BaseModel):
+    platform: str
+    total: int
+    recruiting: int
+    expired: int
+    embedded: int
+    crawled_last_24h: int
+    latest_crawled_at: Optional[str] = None
+
+
+class StatusBreakdownItem(BaseModel):
+    value: str
+    total: int
+    recruiting: int
+    expired: int
+
+
+class CountBreakdownItem(BaseModel):
+    value: str
+    count: int
+
+
+class TopCompanyItem(BaseModel):
+    company_name: str
+    recruiting_jobs: int
+    total_jobs: int
+
+
+class TopSkillItem(BaseModel):
+    skill: str
+    count: int
+
+
+class CrawlSummaryResponse(BaseModel):
+    generated_at: str
+    status_filter: str
+    overview: CrawlOverview
+    freshness: CrawlFreshness
+    data_completeness: CrawlDataCompleteness
+    salary_stats: List[SalaryStatItem] = Field(default_factory=list)
+    by_platform: List[PlatformCrawlSummaryItem] = Field(default_factory=list)
+    by_level: List[StatusBreakdownItem] = Field(default_factory=list)
+    by_location: List[StatusBreakdownItem] = Field(default_factory=list)
+    by_role_category: List[CountBreakdownItem] = Field(default_factory=list)
+    by_employment_type: List[CountBreakdownItem] = Field(default_factory=list)
+    top_companies: List[TopCompanyItem] = Field(default_factory=list)
+    top_skills: List[TopSkillItem] = Field(default_factory=list)
 
 
 def parse_min_exp(exp_str: str) -> float:
@@ -673,6 +812,8 @@ def _build_cv_metadata_item(row: Dict[str, Any]) -> CVMetadataItem:
     else:
         uploaded_at = None
 
+    has_embedding = bool(row.get("has_embedding")) if "has_embedding" in row else bool(row.get("embedding"))
+
     return CVMetadataItem(
         cv_id=str(row.get("cv_id", "")),
         user_id=str(row.get("user_id", "")),
@@ -683,8 +824,226 @@ def _build_cv_metadata_item(row: Dict[str, Any]) -> CVMetadataItem:
         inferred_role=row.get("inferred_role") or None,
         inferred_level=row.get("inferred_level") or None,
         skills=skills_list,
+        has_embedding=has_embedding,
         uploaded_at=uploaded_at,
     )
+
+
+def _to_extracted_cv_profile(parsed: ParsedCVProfile) -> ExtractedCVProfile:
+    """Convert CVParser's ParsedCVProfile into API-facing ExtractedCVProfile."""
+    return ExtractedCVProfile(
+        inferred_role=parsed.inferred_role or None,
+        inferred_level=parsed.inferred_level or None,
+        skills=list(parsed.skills or []),
+        locations=list(parsed.locations or []),
+        experience_years=parsed.experience_years,
+        summary_text=parsed.summary_text or "",
+        raw_text_length=int(parsed.char_count or 0),
+    )
+
+
+def _extracted_profile_from_record(record: Dict[str, Any]) -> ExtractedCVProfile:
+    """Reconstruct ExtractedCVProfile from a user_cvs storage row."""
+    raw_skills = record.get("skills")
+    if isinstance(raw_skills, (list, tuple)):
+        skills = [str(s).strip() for s in raw_skills if str(s).strip()]
+    elif isinstance(raw_skills, str):
+        skills = [s.strip() for s in raw_skills.split(",") if s.strip()]
+    else:
+        skills = []
+
+    raw_locations = record.get("locations")
+    if isinstance(raw_locations, (list, tuple)):
+        locations = [str(loc).strip() for loc in raw_locations if str(loc).strip()]
+    elif isinstance(raw_locations, str):
+        locations = [loc.strip() for loc in raw_locations.split(",") if loc.strip()]
+    else:
+        locations = []
+
+    raw_exp = record.get("experience_years")
+    exp_years: Optional[float] = None
+    if raw_exp is not None and not isinstance(raw_exp, bool):
+        try:
+            parsed_exp = float(raw_exp)
+            if math.isfinite(parsed_exp) and parsed_exp >= 0.0:
+                exp_years = parsed_exp
+        except (ValueError, TypeError):
+            exp_years = None
+
+    return ExtractedCVProfile(
+        inferred_role=str(record.get("inferred_role") or "").strip() or None,
+        inferred_level=str(record.get("inferred_level") or "").strip() or None,
+        skills=skills,
+        locations=locations,
+        experience_years=exp_years,
+        summary_text=str(record.get("summary_text") or ""),
+        raw_text_length=max(0, int(record.get("raw_text_length") or 0)),
+    )
+
+
+def _build_cv_embedding_text(profile: Union[ExtractedCVProfile, ParsedCVProfile]) -> str:
+    """Build canonical embedding text from an extracted CV profile."""
+    parts: List[str] = []
+    if profile.inferred_role:
+        parts.append(f"Role: {profile.inferred_role}")
+    if profile.skills:
+        parts.append(f"Skills: {', '.join(profile.skills)}")
+    if profile.summary_text:
+        parts.append(profile.summary_text)
+    return " ".join(parts).strip()
+
+
+def _coerce_float_vector(raw_vec: Any) -> Optional[List[float]]:
+    """Coerce a stored embedding vector into a non-empty finite List[float], or None."""
+    if raw_vec is None or isinstance(raw_vec, bool):
+        return None
+    if hasattr(raw_vec, "to_list") and callable(raw_vec.to_list):
+        items = raw_vec.to_list()
+    elif hasattr(raw_vec, "tolist") and callable(raw_vec.tolist):
+        items = raw_vec.tolist()
+    elif isinstance(raw_vec, (list, tuple)):
+        items = raw_vec
+    else:
+        return None
+    if not items:
+        return None
+    out: List[float] = []
+    for x in items:
+        if isinstance(x, bool):
+            return None
+        try:
+            val = float(x)
+        except (ValueError, TypeError):
+            return None
+        if not math.isfinite(val):
+            return None
+        out.append(val)
+    return out
+
+
+def _validate_and_normalize_vector(vec: List[float], label: str) -> List[float]:
+    """Validate a non-empty finite float vector with positive L2 norm and return its unit vector."""
+    if not vec:
+        raise HTTPException(status_code=422, detail=f"{label} embedding vector is empty.")
+    floats = [float(x) for x in vec]
+    if not all(math.isfinite(x) for x in floats):
+        raise HTTPException(status_code=422, detail=f"{label} embedding vector contains non-finite values.")
+    norm = math.sqrt(sum(x * x for x in floats))
+    if not math.isfinite(norm) or norm <= 0.0:
+        raise HTTPException(status_code=422, detail=f"{label} embedding vector has zero or non-finite norm.")
+    return [x / norm for x in floats]
+
+
+def _blend_vectors(cv_vec: List[float], query_vec: Optional[List[float]]) -> List[float]:
+    """L2-normalized 50/50 blend of CV and query embeddings, or 100% normalized CV vector when query_vec is None."""
+    cv_norm = _validate_and_normalize_vector(cv_vec, "CV")
+    if query_vec is None:
+        return cv_norm
+    if not query_vec:
+        raise HTTPException(status_code=422, detail="Query embedding vector is empty.")
+    if len(cv_vec) != len(query_vec):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"CV embedding dimension ({len(cv_vec)}) does not match query embedding dimension "
+                f"({len(query_vec)}). Please re-upload your CV."
+            ),
+        )
+    q_norm = _validate_and_normalize_vector(query_vec, "Query")
+    blended = [0.5 * c + 0.5 * q for c, q in zip(cv_norm, q_norm)]
+    b_norm = math.sqrt(sum(x * x for x in blended))
+    if b_norm < 1e-12:
+        return q_norm
+    return [x / b_norm for x in blended]
+
+
+def _load_cv_for_hybrid_search(
+    effective_user_id: str,
+    cv_id: Optional[str],
+    caller_role: str,
+    has_gateway_identity: bool = False,
+) -> Tuple[str, List[float], ExtractedCVProfile]:
+    """Load and authorize a stored user CV (with lazy re-embedding fallback for legacy rows)."""
+    clean_cv_id = (cv_id or "").strip()
+    try:
+        if clean_cv_id:
+            record = storage.get_user_cv(clean_cv_id)
+        else:
+            record = storage.get_latest_user_cv(effective_user_id)
+    except psycopg.Error as exc:
+        logger.error("PostgreSQL error loading user CV for hybrid search: %s", exc)
+        raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+    except Exception as exc:
+        logger.error("Unexpected error loading user CV for hybrid search: %s", exc)
+        raise HTTPException(status_code=503, detail="CV storage error")
+
+    if clean_cv_id:
+        if not record:
+            raise HTTPException(status_code=404, detail="CV not found")
+        is_admin = has_gateway_identity and caller_role == "ADMIN"
+        if not is_admin and record.get("user_id") != effective_user_id:
+            raise HTTPException(status_code=404, detail="CV not found")
+    else:
+        if not record:
+            raise HTTPException(
+                status_code=404,
+                detail="No uploaded CV found for this user. Please upload a CV via POST /api/jobs/cv first.",
+            )
+
+    profile = _extracted_profile_from_record(record)
+    cv_vec = _coerce_float_vector(record.get("embedding"))
+
+    if cv_vec is None:
+        emb_text = _build_cv_embedding_text(profile)
+        if not emb_text and record.get("stored_path"):
+            try:
+                file_bytes = _get_cv_storage().read_cv(record["stored_path"])
+                parser = cv_parser or CVParser()
+                parsed = parser.parse_bytes(
+                    file_bytes,
+                    filename=record.get("original_filename") or Path(record["stored_path"]).name,
+                    content_type=record.get("content_type"),
+                )
+                profile = _to_extracted_cv_profile(parsed)
+                emb_text = _build_cv_embedding_text(profile)
+            except Exception as exc:
+                logger.warning("Lazy CV re-parse failed for %s: %s", record.get("cv_id"), exc)
+
+        if not emb_text:
+            raise HTTPException(
+                status_code=422,
+                detail="Stored CV has no usable text or embedding. Please re-upload your CV.",
+            )
+
+        cv_vec = _coerce_float_vector(embedder.embed_query(emb_text))
+        if cv_vec is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Stored CV has no usable text or embedding. Please re-upload your CV.",
+            )
+
+        if hasattr(storage, "update_user_cv_profile"):
+            try:
+                storage.update_user_cv_profile(
+                    cv_id=record["cv_id"],
+                    inferred_role=profile.inferred_role or "",
+                    inferred_level=profile.inferred_level or "",
+                    skills=profile.skills,
+                    locations=profile.locations,
+                    experience_years=profile.experience_years,
+                    summary_text=profile.summary_text,
+                    raw_text_length=profile.raw_text_length,
+                    embedding=cv_vec,
+                    touch_uploaded_at=False,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Best-effort CV embedding backfill failed for %s: %s",
+                    record.get("cv_id"),
+                    exc,
+                )
+
+    return str(record["cv_id"]), cv_vec, profile
 
 
 def _rerank_with_fallback(
@@ -787,11 +1146,18 @@ def _execute_job_search(req: JobSearchRequest) -> JobSearchResponse:
     if not target_role_display and role_classifier:
         target_role_display = role_classifier.classify(query_text, req.skills)
 
+    has_semantic_query = bool(kw or req.skills or req.role or (req.description or "").strip())
+    search_mode = "keyword_only" if has_semantic_query else "filter_only"
+
     return JobSearchResponse(
         user_id=req.user_id or "guest",
         total_matches=len(results),
         query_text=query_text,
         status_filter=normalized_status,
+        used_cv=False,
+        cv_id=None,
+        search_mode=search_mode,
+        cv_profile=None,
         target_role=target_role_display,
         target_level=level_display,
         target_levels=target_levels,
@@ -825,6 +1191,147 @@ def health():
     }
 
 
+def _process_cv_upload_sync(
+    raw_bytes: bytes,
+    filename: str,
+    content_type: Optional[str],
+    user_id: str,
+) -> CVUploadResponse:
+    """Parse CV, compute embedding, deduplicate/persist file & metadata in PostgreSQL."""
+    parser = cv_parser or CVParser()
+    try:
+        parsed = parser.parse_bytes(
+            raw_bytes,
+            filename=filename,
+            content_type=content_type,
+        )
+    except CVTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
+    except UnsupportedCVFormatError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
+    except EmptyCVContentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    profile = _to_extracted_cv_profile(parsed)
+    emb_text = _build_cv_embedding_text(profile)
+    if not emb_text:
+        raise HTTPException(status_code=422, detail="Could not extract usable text from CV.")
+
+    cv_vector = [float(x) for x in embedder.embed_query(emb_text)]
+    effective_user = user_id or "guest"
+    cv_store = _get_cv_storage()
+    sha256_hex = CVFileStorage.compute_sha256(raw_bytes)
+
+    existing_cv = None
+    if hasattr(storage, "find_user_cv_by_sha256"):
+        try:
+            existing_cv = storage.find_user_cv_by_sha256(effective_user, sha256_hex)
+        except psycopg.Error as exc:
+            logger.error("PostgreSQL error checking CV deduplication: %s", exc)
+            raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+        except Exception as exc:
+            logger.error("Unexpected error checking CV deduplication: %s", exc)
+            raise HTTPException(status_code=503, detail="Failed to persist CV metadata")
+
+    if existing_cv is not None and cv_store.exists(existing_cv.get("stored_path", "")):
+        if hasattr(storage, "update_user_cv_profile"):
+            try:
+                storage.update_user_cv_profile(
+                    cv_id=existing_cv["cv_id"],
+                    inferred_role=profile.inferred_role or "",
+                    inferred_level=profile.inferred_level or "",
+                    skills=profile.skills,
+                    locations=profile.locations,
+                    experience_years=profile.experience_years,
+                    summary_text=profile.summary_text,
+                    raw_text_length=profile.raw_text_length,
+                    embedding=cv_vector,
+                    touch_uploaded_at=True,
+                )
+            except psycopg.Error as exc:
+                logger.error("PostgreSQL error refreshing deduplicated CV %s: %s", existing_cv.get("cv_id"), exc)
+                raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+            except Exception as exc:
+                logger.error("Unexpected error refreshing deduplicated CV %s: %s", existing_cv.get("cv_id"), exc)
+                raise HTTPException(status_code=503, detail="Failed to persist CV metadata")
+
+        return CVUploadResponse(
+            cv_id=str(existing_cv["cv_id"]),
+            user_id=effective_user,
+            original_filename=str(existing_cv.get("original_filename") or filename),
+            size_bytes=int(existing_cv.get("file_size") or len(raw_bytes)),
+            sha256=sha256_hex,
+            deduplicated=True,
+            embedding_ready=True,
+            vector_dim=len(cv_vector),
+            extracted_profile=profile,
+        )
+
+    if hasattr(storage, "count_user_cvs") and cv_store.max_per_user > 0:
+        try:
+            current_count = storage.count_user_cvs(effective_user)
+        except psycopg.Error as exc:
+            logger.error("PostgreSQL error counting user CVs: %s", exc)
+            raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+        except Exception as exc:
+            logger.error("Unexpected error counting user CVs: %s", exc)
+            raise HTTPException(status_code=503, detail="Failed to persist CV metadata")
+        if current_count >= cv_store.max_per_user:
+            raise HTTPException(
+                status_code=429,
+                detail=f"CV upload quota exceeded (max {cv_store.max_per_user} CVs per user).",
+            )
+
+    try:
+        saved_file = cv_store.save_cv(
+            raw_bytes=raw_bytes,
+            user_id=effective_user,
+            original_filename=filename,
+            content_type=content_type,
+        )
+    except CVQuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
+
+    cv_record = {
+        **saved_file,
+        "inferred_role": profile.inferred_role or "",
+        "inferred_level": profile.inferred_level or "",
+        "skills": profile.skills,
+        "locations": profile.locations,
+        "experience_years": profile.experience_years,
+        "summary_text": profile.summary_text,
+        "raw_text_length": profile.raw_text_length,
+        "embedding": cv_vector,
+    }
+    try:
+        storage.save_user_cv(cv_record)
+    except Exception as exc:
+        logger.error("Failed to persist CV metadata: %s", exc)
+        try:
+            cv_store.delete_cv(saved_file["stored_path"])
+        except Exception as cleanup_exc:
+            logger.warning(
+                "Failed to clean up orphaned CV file %s: %s",
+                saved_file.get("stored_path"),
+                cleanup_exc,
+            )
+        raise HTTPException(status_code=503, detail="Failed to persist CV metadata")
+
+    return CVUploadResponse(
+        cv_id=str(saved_file["cv_id"]),
+        user_id=effective_user,
+        original_filename=str(saved_file["original_filename"]),
+        size_bytes=int(saved_file["file_size"]),
+        sha256=str(saved_file["sha256"]),
+        deduplicated=False,
+        embedding_ready=True,
+        vector_dim=len(cv_vector),
+        extracted_profile=profile,
+    )
+
+
 def _process_cv_search_sync(
     raw_bytes: bytes,
     filename: str,
@@ -853,6 +1360,9 @@ def _process_cv_search_sync(
     except EmptyCVContentError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
+    query_text = _build_cv_embedding_text(profile)
+    query_vector = [float(x) for x in embedder.embed_query(query_text)]
+
     effective_user = user_id or "guest"
     persisted_cv_id: Optional[str] = None
     saved_file: Optional[Dict[str, Any]] = None
@@ -865,6 +1375,19 @@ def _process_cv_search_sync(
 
         if existing_cv is not None and cv_store.exists(existing_cv.get("stored_path", "")):
             persisted_cv_id = existing_cv["cv_id"]
+            if storage is not None and hasattr(storage, "update_user_cv_profile"):
+                storage.update_user_cv_profile(
+                    cv_id=existing_cv["cv_id"],
+                    inferred_role=profile.inferred_role or "",
+                    inferred_level=profile.inferred_level or "",
+                    skills=profile.skills,
+                    locations=profile.locations,
+                    experience_years=profile.experience_years,
+                    summary_text=profile.summary_text,
+                    raw_text_length=profile.char_count,
+                    embedding=query_vector,
+                    touch_uploaded_at=True,
+                )
         elif (
             storage is not None
             and hasattr(storage, "count_user_cvs")
@@ -889,6 +1412,11 @@ def _process_cv_search_sync(
                 "inferred_role": profile.inferred_role or "",
                 "inferred_level": profile.inferred_level or "",
                 "skills": profile.skills,
+                "locations": profile.locations,
+                "experience_years": profile.experience_years,
+                "summary_text": profile.summary_text,
+                "raw_text_length": profile.char_count,
+                "embedding": query_vector,
             }
             if storage is not None and hasattr(storage, "save_user_cv"):
                 storage.save_user_cv(cv_record)
@@ -920,15 +1448,6 @@ def _process_cv_search_sync(
     effective_locations = explicit_locations if explicit_locations else _merge_locations(None, profile.locations)
     storage_platforms, target_platforms = _resolve_platforms(None, platforms)
 
-    query_parts = []
-    if effective_role:
-        query_parts.append(f"Role: {effective_role}")
-    if profile.skills:
-        query_parts.append(f"Skills: {', '.join(profile.skills)}")
-    query_parts.append(profile.summary_text)
-    query_text = " ".join(query_parts).strip()
-
-    query_vector = embedder.embed_query(query_text)
     pool_size = min(max(top_k * 3, 30), 100)
 
     candidates = _query_storage_safe(
@@ -968,6 +1487,55 @@ def _process_cv_search_sync(
     )
 
 
+@app.post("/api/jobs/cv", response_model=CVUploadResponse)
+async def upload_cv(
+    request: Request,
+    file: UploadFile = File(..., description="Candidate CV file (.pdf, .docx, .txt, max 5 MB)"),
+    user_id: str = Form("guest", description="Candidate identifier (overridden by X-User-Id header if present)"),
+):
+    """Upload a CV (.pdf, .docx, .txt), extract profile, compute & persist embedding for hybrid search."""
+    if not embedder or not storage:
+        raise HTTPException(status_code=503, detail="Search services not initialized")
+
+    raw_bytes = await file.read(MAX_CV_SIZE_BYTES + 1)
+    if len(raw_bytes) > MAX_CV_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="CV file exceeds 5 MB limit.")
+
+    effective_user_id = await run_in_threadpool(_resolve_and_track_gateway_user, request, user_id)
+
+    return await run_in_threadpool(
+        _process_cv_upload_sync,
+        raw_bytes,
+        file.filename or "cv.txt",
+        file.content_type,
+        effective_user_id,
+    )
+
+
+@app.get("/api/jobs/crawl-summary", response_model=CrawlSummaryResponse)
+def get_crawl_summary(
+    status: JobStatusFilter = Query(
+        JobStatusFilter.ALL,
+        description="Filter breakdowns by job recruitment status (ALL, RECRUITING, EXPIRED)",
+    ),
+):
+    """Return summary-only aggregate crawl analytics across platforms, freshness, completeness, and market stats."""
+    if not storage:
+        raise HTTPException(status_code=503, detail="Search services not initialized")
+    try:
+        data = storage.get_crawl_summary(
+            status=status.value,
+            configured_platforms=list(CONFIGURED_PLATFORMS),
+        )
+    except psycopg.Error as exc:
+        logger.error("PostgreSQL error fetching crawl summary: %s", exc)
+        raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+    except Exception as exc:
+        logger.error("Unexpected error fetching crawl summary: %s", exc)
+        raise HTTPException(status_code=503, detail="Crawl summary error")
+    return CrawlSummaryResponse(**data)
+
+
 @app.get("/api/jobs/filters", response_model=JobFilterOptionsResponse)
 def get_job_filter_options(
     status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Filter counts by job recruitment status"),
@@ -986,7 +1554,7 @@ def get_job_filter_options(
     return JobFilterOptionsResponse(**data)
 
 
-@app.post("/api/jobs/cv-search", response_model=CVJobSearchResponse)
+@app.post("/api/jobs/cv-search", response_model=CVJobSearchResponse, include_in_schema=False)
 async def cv_upload_and_search(
     request: Request,
     file: UploadFile = File(..., description="Candidate CV file (.pdf, .docx, .txt, max 5 MB)"),
@@ -1101,9 +1669,9 @@ def download_user_cv(cv_id: str, request: Request):
     )
 
 
-@app.post("/api/jobs/search", response_model=JobSearchResponse)
+@app.post("/api/jobs/search", response_model=JobSearchResponse, include_in_schema=False)
 def search_jobs(req: JobSearchRequest, request: Request):
-    """Keyword search with location, level, status, and platform filtering."""
+    """Legacy hidden JSON search route preserved for backward compatibility."""
     effective_user_id = _resolve_and_track_gateway_user(request, req.user_id)
     if effective_user_id != req.user_id:
         req = req.model_copy(update={"user_id": effective_user_id})
@@ -1115,22 +1683,113 @@ def search_jobs_get(
     request: Request,
     q: Optional[str] = Query(None, description="Keyword query"),
     keyword: Optional[str] = Query(None, description="Keyword alias"),
+    use_cv: bool = Query(False, description="Mix search with user's uploaded CV embedding & profile"),
+    cv_id: Optional[str] = Query(None, description="Optional specific CV ID (defaults to user's latest CV when use_cv=true)"),
     location: Annotated[OptionalLocationListParam, Query(description="Select one or more target locations")] = None,
     level: Annotated[OptionalLevelListParam, Query(description="Select one or more target job levels")] = None,
     platform: Annotated[OptionalPlatformListParam, Query(description="Select one or more recruitment platforms (use 'all' for all platforms)")] = None,
     platforms: Annotated[OptionalPlatformListParam, Query(include_in_schema=False)] = None,
     status: JobStatusFilter = Query(JobStatusFilter.RECRUITING, description="Select job recruitment status"),
     strict_filters: bool = Query(True, description="Enforce strict filters (disable unfiltered KNN backfill)"),
-    use_reranker: bool = Query(False, description="Apply Stage-2 XGBRanker"),
+    use_reranker: Optional[bool] = Query(None, description="Apply Stage-2 XGBRanker (defaults to true when use_cv=true, false otherwise)"),
     top_k: int = Query(10, ge=1, le=100, description="Max jobs to return"),
     user_id: str = Query("guest", description="Candidate identifier"),
 ):
-    """GET keyword search filtered by status, location, level, and platform (multi-choice supported)."""
+    """Hybrid CV + keyword search filtered by status, location, level, and platform (multi-choice supported)."""
+    if not embedder or not storage:
+        raise HTTPException(status_code=503, detail="Search services not initialized")
+
     effective_user_id = _resolve_and_track_gateway_user(request, user_id)
+    has_gateway_identity = bool(
+        (request.headers.get(HEADER_USER_ID) or "").replace("\x00", "").strip()
+        or (request.headers.get(HEADER_USER_EMAIL) or "").replace("\x00", "").strip()
+    )
+    caller_role = (request.headers.get(HEADER_USER_ROLE) or "").strip().upper()
     merged_platforms: List[JobPlatformFilter] = []
     for p in (platform or []) + (platforms or []):
         if p not in merged_platforms:
             merged_platforms.append(p)
+
+    raw_query = (keyword or q or "").strip()
+
+    if use_cv:
+        normalized_status = _validate_status_or_422(status.value if isinstance(status, Enum) else status)
+        resolved_cv_id, cv_vec, profile = _load_cv_for_hybrid_search(
+            effective_user_id=effective_user_id,
+            cv_id=cv_id,
+            caller_role=caller_role,
+            has_gateway_identity=has_gateway_identity,
+        )
+        query_vec = [float(x) for x in embedder.embed_query(raw_query)] if raw_query else None
+        search_vector = _blend_vectors(cv_vec, query_vec)
+        search_mode = "hybrid_cv_keyword" if query_vec is not None else "cv_only"
+
+        # Apply ONLY the user's explicit dropdown filters to SQL (never auto-inject CV locations/level)
+        effective_levels = _merge_locations(None, level)
+        level_param: Optional[Any] = (
+            effective_levels[0]
+            if len(effective_levels) == 1
+            else (effective_levels if effective_levels else None)
+        )
+        level_display = ", ".join(effective_levels) if effective_levels else None
+        effective_locations = _merge_locations(None, location)
+        storage_platforms, target_platforms = _resolve_platforms(None, merged_platforms)
+
+        effective_use_reranker = True if use_reranker is None else use_reranker
+        retrieve_k = min(max(top_k * 3, 30), 100) if effective_use_reranker else top_k
+
+        candidates = _query_storage_safe(
+            query_vector=search_vector,
+            top_k=retrieve_k,
+            level=level_param,
+            locations=effective_locations if effective_locations else None,
+            platforms=storage_platforms,
+            strict_filters=strict_filters,
+            status=normalized_status,
+        )
+
+        ranking_model = "cosine_similarity"
+        reranked = False
+        if effective_use_reranker:
+            candidate_dict = {
+                "role": profile.inferred_role or (raw_query or None),
+                "level": profile.inferred_level or (effective_levels[0] if effective_levels else None),
+                "skills": list(profile.skills),
+                "experience_years": profile.experience_years,
+                "expected_salary": None,
+                "location": (
+                    profile.locations[0]
+                    if profile.locations
+                    else (effective_locations[0] if effective_locations else None)
+                ),
+            }
+            candidates, ranking_model = _rerank_with_fallback(candidate_dict, candidates, top_k)
+            reranked = (ranking_model == "xgb_ranker")
+        else:
+            candidates = candidates[:top_k]
+
+        results = _build_match_items(candidates, reranked=reranked)
+        query_text_display = raw_query or _build_cv_embedding_text(profile) or "CV Match"
+
+        return JobSearchResponse(
+            user_id=effective_user_id,
+            total_matches=len(results),
+            query_text=query_text_display,
+            status_filter=normalized_status,
+            used_cv=True,
+            cv_id=resolved_cv_id,
+            search_mode=search_mode,
+            cv_profile=profile,
+            target_role=raw_query or profile.inferred_role,
+            target_level=level_display,
+            target_levels=effective_levels,
+            target_locations=effective_locations,
+            target_platforms=target_platforms,
+            ranking_model=ranking_model,
+            jobs=results,
+        )
+
+    effective_use_reranker = False if use_reranker is None else use_reranker
     req = JobSearchRequest(
         user_id=effective_user_id,
         keyword=keyword or q,
@@ -1139,7 +1798,7 @@ def search_jobs_get(
         platforms=merged_platforms,
         status=status,
         strict_filters=strict_filters,
-        use_reranker=use_reranker,
+        use_reranker=effective_use_reranker,
         top_k=top_k,
     )
     return _execute_job_search(req)

@@ -1,8 +1,9 @@
 import logging
+import math
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Union, Tuple, Set, Optional
+from typing import List, Dict, Any, Union, Tuple, Set, Optional, Sequence
 import psycopg
 from psycopg.conninfo import make_conninfo
 from pgvector import Vector
@@ -19,6 +20,22 @@ PG_USER = os.getenv("PG_USER", "crawljd")
 PG_PASSWORD = os.getenv("PG_PASSWORD", "")
 
 VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
+
+CONFIGURED_PLATFORMS: Tuple[str, ...] = (
+    "vietnamworks",
+    "itviec",
+    "topcv",
+    "topdev",
+    "careerlink",
+    "timviec365",
+    "indeed",
+    "glints",
+    "careerviet",
+    "jobsgo",
+    "vieclam24h",
+    "123job",
+    "ybox",
+)
 
 CANONICAL_LOCATIONS: Tuple[str, ...] = (
     "Hồ Chí Minh",
@@ -105,6 +122,136 @@ def _normalize_utc(dt: Optional[datetime]) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _format_iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    if isinstance(dt, datetime):
+        return _normalize_utc(dt).isoformat().replace("+00:00", "Z")
+    return str(dt)
+
+
+def _coerce_vector(val: Any) -> Optional[List[float]]:
+    """Safely coerce None, list/tuple, pgvector.Vector, numpy.ndarray, or pgvector text into List[float]."""
+    if val is None or isinstance(val, bool):
+        return None
+
+    items: Any = None
+    if isinstance(val, Vector) or (hasattr(val, "to_list") and callable(val.to_list)):
+        try:
+            items = val.to_list()
+        except Exception:
+            return None
+    elif hasattr(val, "tolist") and callable(val.tolist):
+        try:
+            items = val.tolist()
+        except Exception:
+            return None
+    elif isinstance(val, (list, tuple)):
+        items = val
+    elif isinstance(val, str):
+        s = val.strip()
+        if not (s.startswith("[") and s.endswith("]")):
+            return None
+        inner = s[1:-1].strip()
+        if not inner:
+            return None
+        items = [part.strip() for part in inner.split(",")]
+    else:
+        return None
+
+    if not isinstance(items, (list, tuple)) or len(items) == 0:
+        return None
+
+    out: List[float] = []
+    for elem in items:
+        if isinstance(elem, bool):
+            return None
+        try:
+            f = float(elem)
+        except (ValueError, TypeError):
+            return None
+        if not math.isfinite(f):
+            return None
+        out.append(f)
+    return out
+
+
+def _normalize_locations_list(val: Any) -> List[str]:
+    """Normalize CV locations input (None, CSV string, or iterable) into a clean List[str]."""
+    if val is None:
+        return []
+    if isinstance(val, str):
+        raw_items = val.split(",")
+    elif isinstance(val, (list, tuple)):
+        raw_items = list(val)
+    else:
+        return []
+    cleaned: List[str] = []
+    for item in raw_items:
+        text = _sanitize_text(str(item) if item is not None else "", 128)
+        if text:
+            cleaned.append(text)
+    return cleaned
+
+
+def _normalize_experience_years(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str) and not val.strip():
+        return None
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(f) or f < 0.0:
+        return None
+    return f
+
+
+def _normalize_skills_text(val: Any) -> str:
+    if isinstance(val, (list, tuple)):
+        return ", ".join(
+            str(s).replace("\x00", "").strip()
+            for s in val
+            if str(s).replace("\x00", "").strip()
+        )
+    return str(val or "").replace("\x00", "")
+
+
+def _normalize_cv_row(row_dict: Dict[str, Any]) -> Dict[str, Any]:
+    if "embedding" in row_dict:
+        row_dict["embedding"] = _coerce_vector(row_dict["embedding"])
+    if "locations" in row_dict:
+        row_dict["locations"] = _normalize_locations_list(row_dict["locations"])
+    if "experience_years" in row_dict:
+        row_dict["experience_years"] = _normalize_experience_years(row_dict["experience_years"])
+    if "summary_text" in row_dict:
+        row_dict["summary_text"] = str(row_dict["summary_text"] or "")
+    if "raw_text_length" in row_dict:
+        row_dict["raw_text_length"] = int(row_dict["raw_text_length"] or 0)
+    if "has_embedding" in row_dict:
+        row_dict["has_embedding"] = bool(row_dict["has_embedding"])
+    return row_dict
+
+
+_SAFE_CRAWLED_TS_SQL = (
+    "CASE WHEN TRIM(COALESCE(crawled_at, '')) ~ "
+    "'^(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-"
+    "((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])"
+    "|(0[469]|11)-(0[1-9]|[12][0-9]|30)"
+    "|02-(0[1-9]|1[0-9]|2[0-9]))"
+    "([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\\.[0-9]+)?)?"
+    "(Z|[+-](0[0-9]|1[0-4]):?[0-5][0-9])?)?$' "
+    "THEN CASE WHEN SUBSTRING(TRIM(crawled_at), 6, 5) <> '02-29' "
+    "THEN TRIM(crawled_at)::timestamptz "
+    "WHEN MOD(CAST(SUBSTRING(TRIM(crawled_at), 1, 4) AS INTEGER), 4) = 0 "
+    "AND (MOD(CAST(SUBSTRING(TRIM(crawled_at), 1, 4) AS INTEGER), 100) <> 0 "
+    "OR MOD(CAST(SUBSTRING(TRIM(crawled_at), 1, 4) AS INTEGER), 400) = 0) "
+    "THEN TRIM(crawled_at)::timestamptz ELSE NULL END "
+    "ELSE NULL END"
+)
 
 
 class PgVectorStorage:
@@ -242,6 +389,13 @@ class PgVectorStorage:
                 """)
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_user_cvs_user_id ON user_cvs (user_id, uploaded_at DESC);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_user_cvs_user_sha ON user_cvs (user_id, sha256);")
+
+                # Zero-downtime additive expand-only migrations for CV profiles & embeddings
+                cur.execute(f"ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS embedding vector({self.dim});")
+                cur.execute("ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS locations TEXT[] DEFAULT '{}';")
+                cur.execute("ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS experience_years DOUBLE PRECISION;")
+                cur.execute("ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS summary_text TEXT DEFAULT '';")
+                cur.execute("ALTER TABLE user_cvs ADD COLUMN IF NOT EXISTS raw_text_length INTEGER DEFAULT 0;")
 
     def save_batch(
         self,
@@ -562,7 +716,7 @@ class PgVectorStorage:
                 return dict(zip(columns, row))
 
     def save_user_cv(self, cv_record: Dict[str, Any]) -> str:
-        """Insert or update persisted CV metadata in user_cvs and return cv_id."""
+        """Insert or update persisted CV metadata, profile, and optional embedding in user_cvs and return cv_id."""
         if not isinstance(cv_record, dict):
             raise ValueError("cv_record must be a dict")
         clean_cv_id = _sanitize_text(cv_record.get("cv_id"), 64)
@@ -579,11 +733,13 @@ class PgVectorStorage:
         if not clean_stored_path:
             raise ValueError("cv_record missing required non-empty 'stored_path'")
 
-        skills_val = cv_record.get("skills", "")
-        if isinstance(skills_val, list):
-            skills_text = ", ".join(str(s).strip() for s in skills_val if str(s).strip())
-        else:
-            skills_text = str(skills_val or "").replace("\x00", "")
+        skills_text = _normalize_skills_text(cv_record.get("skills", ""))
+        coerced_embedding = _coerce_vector(cv_record.get("embedding"))
+        embedding_param = Vector(coerced_embedding) if coerced_embedding is not None else None
+        locations_list = _normalize_locations_list(cv_record.get("locations"))
+        experience_years = _normalize_experience_years(cv_record.get("experience_years"))
+        summary_text = _sanitize_text(cv_record.get("summary_text"), 4000)
+        raw_text_length = max(0, int(cv_record.get("raw_text_length") or 0))
 
         params = {
             "cv_id": clean_cv_id,
@@ -596,14 +752,21 @@ class PgVectorStorage:
             "inferred_role": str(cv_record.get("inferred_role") or "").replace("\x00", ""),
             "inferred_level": str(cv_record.get("inferred_level") or "").replace("\x00", ""),
             "skills": skills_text,
+            "embedding": embedding_param,
+            "locations": locations_list,
+            "experience_years": experience_years,
+            "summary_text": summary_text,
+            "raw_text_length": raw_text_length,
         }
         sql = """
             INSERT INTO user_cvs (
                 cv_id, user_id, original_filename, stored_path, content_type,
-                file_size, sha256, inferred_role, inferred_level, skills, uploaded_at
+                file_size, sha256, inferred_role, inferred_level, skills,
+                embedding, locations, experience_years, summary_text, raw_text_length, uploaded_at
             ) VALUES (
                 %(cv_id)s, %(user_id)s, %(original_filename)s, %(stored_path)s, %(content_type)s,
-                %(file_size)s, %(sha256)s, %(inferred_role)s, %(inferred_level)s, %(skills)s, CURRENT_TIMESTAMP
+                %(file_size)s, %(sha256)s, %(inferred_role)s, %(inferred_level)s, %(skills)s,
+                %(embedding)s, %(locations)s, %(experience_years)s, %(summary_text)s, %(raw_text_length)s, CURRENT_TIMESTAMP
             )
             ON CONFLICT (cv_id) DO UPDATE SET
                 original_filename = EXCLUDED.original_filename,
@@ -613,15 +776,78 @@ class PgVectorStorage:
                 sha256 = EXCLUDED.sha256,
                 inferred_role = EXCLUDED.inferred_role,
                 inferred_level = EXCLUDED.inferred_level,
-                skills = EXCLUDED.skills;
+                skills = EXCLUDED.skills,
+                embedding = COALESCE(EXCLUDED.embedding, user_cvs.embedding),
+                locations = EXCLUDED.locations,
+                experience_years = EXCLUDED.experience_years,
+                summary_text = EXCLUDED.summary_text,
+                raw_text_length = EXCLUDED.raw_text_length;
         """
-        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+        with self._get_connection(statement_timeout_ms=5000, register_vec=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(sql, params)
         return clean_cv_id
 
+    def update_user_cv_profile(
+        self,
+        cv_id: str,
+        inferred_role: str = "",
+        inferred_level: str = "",
+        skills: Optional[Union[str, List[str]]] = None,
+        locations: Optional[List[str]] = None,
+        experience_years: Optional[float] = None,
+        summary_text: str = "",
+        raw_text_length: int = 0,
+        embedding: Optional[List[float]] = None,
+        touch_uploaded_at: bool = True,
+    ) -> bool:
+        """Update CV profile metadata and optionally backfill embedding and touch uploaded_at."""
+        if not isinstance(cv_id, str):
+            return False
+        clean_cv_id = _sanitize_text(cv_id, 64)
+        if not clean_cv_id:
+            return False
+
+        coerced_embedding = _coerce_vector(embedding)
+        embedding_param = Vector(coerced_embedding) if coerced_embedding is not None else None
+        skills_param = _normalize_skills_text(skills) if skills is not None else None
+        locations_param = _normalize_locations_list(locations) if locations is not None else None
+        exp_param = _normalize_experience_years(experience_years)
+        clean_summary = _sanitize_text(summary_text, 4000)
+        clean_raw_len = max(0, int(raw_text_length or 0))
+
+        uploaded_at_clause = ", uploaded_at = CURRENT_TIMESTAMP" if touch_uploaded_at else ""
+        sql = f"""
+            UPDATE user_cvs SET
+                inferred_role = COALESCE(NULLIF(%(inferred_role)s, ''), inferred_role),
+                inferred_level = COALESCE(NULLIF(%(inferred_level)s, ''), inferred_level),
+                skills = COALESCE(NULLIF(%(skills)s, ''), skills),
+                locations = COALESCE(%(locations)s, locations),
+                experience_years = COALESCE(%(experience_years)s, experience_years),
+                summary_text = COALESCE(NULLIF(%(summary_text)s, ''), summary_text),
+                raw_text_length = CASE WHEN %(raw_text_length)s > 0 THEN %(raw_text_length)s ELSE raw_text_length END,
+                embedding = COALESCE(%(embedding)s, embedding)
+                {uploaded_at_clause}
+            WHERE cv_id = %(cv_id)s;
+        """
+        params = {
+            "cv_id": clean_cv_id,
+            "inferred_role": str(inferred_role or "").replace("\x00", ""),
+            "inferred_level": str(inferred_level or "").replace("\x00", ""),
+            "skills": skills_param,
+            "locations": locations_param,
+            "experience_years": exp_param,
+            "summary_text": clean_summary,
+            "raw_text_length": clean_raw_len,
+            "embedding": embedding_param,
+        }
+        with self._get_connection(statement_timeout_ms=5000, register_vec=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return bool(cur.rowcount and cur.rowcount > 0)
+
     def list_user_cvs(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        """List stored CV metadata for a user ordered by uploaded_at DESC."""
+        """List lightweight CV metadata for a user ordered by uploaded_at DESC (without vector floats)."""
         if not isinstance(user_id, str):
             return []
         clean_user_id = _sanitize_text(user_id, 128)
@@ -633,27 +859,31 @@ class PgVectorStorage:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
-                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "file_size, sha256, inferred_role, inferred_level, skills, "
+                    "locations, experience_years, summary_text, raw_text_length, "
+                    "(embedding IS NOT NULL) AS has_embedding, uploaded_at "
                     "FROM user_cvs WHERE user_id = %s "
                     "ORDER BY uploaded_at DESC LIMIT %s;",
                     (clean_user_id, safe_limit),
                 )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [_normalize_cv_row(dict(zip(columns, row))) for row in cur.fetchall()]
 
     def get_user_cv(self, cv_id: str) -> Optional[Dict[str, Any]]:
-        """Fetch a single CV metadata record by cv_id, or None."""
+        """Fetch a single CV metadata/profile/embedding record by cv_id, or None."""
         if not isinstance(cv_id, str):
             return None
         clean_cv_id = _sanitize_text(cv_id, 64)
         if not clean_cv_id:
             return None
 
-        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+        with self._get_connection(statement_timeout_ms=5000, register_vec=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
-                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "file_size, sha256, inferred_role, inferred_level, skills, "
+                    "locations, experience_years, summary_text, raw_text_length, "
+                    "embedding, uploaded_at "
                     "FROM user_cvs WHERE cv_id = %s;",
                     (clean_cv_id,),
                 )
@@ -661,10 +891,10 @@ class PgVectorStorage:
                 if not row:
                     return None
                 columns = [desc[0] for desc in cur.description]
-                return dict(zip(columns, row))
+                return _normalize_cv_row(dict(zip(columns, row)))
 
     def find_user_cv_by_sha256(self, user_id: str, sha256: str) -> Optional[Dict[str, Any]]:
-        """Return latest matching CV metadata row for (user_id, sha256), or None."""
+        """Return latest matching CV metadata/profile/embedding row for (user_id, sha256), or None."""
         if not isinstance(user_id, str) or not isinstance(sha256, str):
             return None
         clean_user_id = _sanitize_text(user_id, 128)
@@ -672,11 +902,13 @@ class PgVectorStorage:
         if not clean_user_id or not clean_sha256:
             return None
 
-        with self._get_connection(statement_timeout_ms=5000, register_vec=False) as conn:
+        with self._get_connection(statement_timeout_ms=5000, register_vec=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
-                    "file_size, sha256, inferred_role, inferred_level, skills, uploaded_at "
+                    "file_size, sha256, inferred_role, inferred_level, skills, "
+                    "locations, experience_years, summary_text, raw_text_length, "
+                    "embedding, uploaded_at "
                     "FROM user_cvs WHERE user_id = %s AND sha256 = %s "
                     "ORDER BY uploaded_at DESC LIMIT 1;",
                     (clean_user_id, clean_sha256),
@@ -685,7 +917,32 @@ class PgVectorStorage:
                 if not row:
                     return None
                 columns = [desc[0] for desc in cur.description]
-                return dict(zip(columns, row))
+                return _normalize_cv_row(dict(zip(columns, row)))
+
+    def get_latest_user_cv(self, user_id: str) -> Optional[Dict[str, Any]]:
+        """Return the most recently uploaded CV record (with profile & embedding) for user_id, or None."""
+        if not isinstance(user_id, str):
+            return None
+        clean_user_id = _sanitize_text(user_id, 128)
+        if not clean_user_id:
+            return None
+
+        with self._get_connection(statement_timeout_ms=5000, register_vec=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT cv_id, user_id, original_filename, stored_path, content_type, "
+                    "file_size, sha256, inferred_role, inferred_level, skills, "
+                    "locations, experience_years, summary_text, raw_text_length, "
+                    "embedding, uploaded_at "
+                    "FROM user_cvs WHERE user_id = %s "
+                    "ORDER BY uploaded_at DESC LIMIT 1;",
+                    (clean_user_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                columns = [desc[0] for desc in cur.description]
+                return _normalize_cv_row(dict(zip(columns, row)))
 
     def count_user_cvs(self, user_id: str) -> int:
         """Return count of persisted CV rows in user_cvs for user_id."""
@@ -896,4 +1153,406 @@ class PgVectorStorage:
             "platforms": platforms,
             "levels": levels,
             "locations": locations,
+        }
+
+    def get_crawl_summary(
+        self,
+        status: str = "ALL",
+        configured_platforms: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Return rich summary-only aggregate crawl analytics directly from PostgreSQL."""
+        normalized_status = normalize_job_status(status)
+        if configured_platforms is not None:
+            platforms_list = list(
+                dict.fromkeys(str(p).strip() for p in configured_platforms if str(p).strip())
+            )
+        else:
+            platforms_list = list(CONFIGURED_PLATFORMS)
+
+        if normalized_status == "RECRUITING":
+            status_where = "WHERE is_closed = 0"
+            status_cond = "is_closed = 0"
+        elif normalized_status == "EXPIRED":
+            status_where = "WHERE is_closed = 1"
+            status_cond = "is_closed = 1"
+        else:
+            status_where = ""
+            status_cond = "TRUE"
+
+        def _pct(cnt: int, denom: int) -> float:
+            return round((cnt / denom) * 100.0, 1) if denom > 0 else 0.0
+
+        with self._get_connection(statement_timeout_ms=10000, register_vec=False) as conn:
+            with conn.cursor() as cur:
+                # 1. Global overview across all statuses
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total_jobs,
+                        COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting_jobs,
+                        COUNT(*) FILTER (WHERE is_closed = 1) AS expired_jobs,
+                        COUNT(*) FILTER (WHERE embedding IS NOT NULL) AS embedded_jobs,
+                        COUNT(*) FILTER (WHERE embedding IS NULL) AS unembedded_jobs,
+                        COUNT(DISTINCT NULLIF(TRIM(company_name), '')) AS total_companies,
+                        COUNT(DISTINCT NULLIF(TRIM(source), '')) AS active_platforms
+                    FROM jobs;
+                    """
+                )
+                ov_row = cur.fetchone() or (0, 0, 0, 0, 0, 0, 0)
+                total_jobs = int(ov_row[0] or 0)
+                recruiting_jobs = int(ov_row[1] or 0)
+                expired_jobs = int(ov_row[2] or 0)
+                embedded_jobs = int(ov_row[3] or 0)
+                unembedded_jobs = int(ov_row[4] or 0)
+                total_companies = int(ov_row[5] or 0)
+                active_platforms = int(ov_row[6] or 0)
+                overview = {
+                    "total_jobs": total_jobs,
+                    "recruiting_jobs": recruiting_jobs,
+                    "expired_jobs": expired_jobs,
+                    "embedded_jobs": embedded_jobs,
+                    "unembedded_jobs": unembedded_jobs,
+                    "embedding_coverage_pct": _pct(embedded_jobs, total_jobs),
+                    "total_companies": total_companies,
+                    "active_platforms": active_platforms,
+                    "configured_platforms": len(platforms_list),
+                }
+
+                # 2. Freshness & data completeness (scoped to status_filter)
+                cur.execute(
+                    f"""
+                    SELECT
+                        COUNT(*) AS scoped_total,
+                        MIN(crawled_ts) AS earliest_crawled_at,
+                        MAX(crawled_ts) AS latest_crawled_at,
+                        MAX(embedded_at) FILTER (WHERE embedding IS NOT NULL) AS latest_embedded_at,
+                        COUNT(*) FILTER (WHERE crawled_ts >= NOW() - INTERVAL '1 hour') AS crawled_last_1h,
+                        COUNT(*) FILTER (WHERE crawled_ts >= NOW() - INTERVAL '24 hours') AS crawled_last_24h,
+                        COUNT(*) FILTER (WHERE crawled_ts >= NOW() - INTERVAL '7 days') AS crawled_last_7d,
+                        COUNT(*) FILTER (WHERE crawled_ts >= NOW() - INTERVAL '30 days') AS crawled_last_30d,
+                        COUNT(*) FILTER (WHERE COALESCE(salary_min, 0) > 0 OR COALESCE(salary_max, 0) > 0) AS with_salary_numeric,
+                        COUNT(*) FILTER (WHERE salary_is_negotiable = 1) AS with_negotiable_salary,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(description_text, ''))) > 0) AS with_description,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(requirements_text, ''))) > 0) AS with_requirements,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(skills, ''))) > 0) AS with_skills,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(posted_date, ''))) > 0) AS with_posted_date,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(expired_date, ''))) > 0) AS with_expired_date,
+                        COUNT(*) FILTER (WHERE LENGTH(TRIM(COALESCE(company_logo, ''))) > 0) AS with_company_logo
+                    FROM (
+                        SELECT
+                            embedding,
+                            embedded_at,
+                            salary_min,
+                            salary_max,
+                            salary_is_negotiable,
+                            description_text,
+                            requirements_text,
+                            skills,
+                            posted_date,
+                            expired_date,
+                            company_logo,
+                            {_SAFE_CRAWLED_TS_SQL} AS crawled_ts
+                        FROM jobs
+                        {status_where}
+                    ) scoped;
+                    """
+                )
+                fc_row = cur.fetchone() or (0, None, None, None, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                scoped_total = int(fc_row[0] or 0)
+
+                # 3. Daily crawl trend (last 7 UTC dates with rows, chronological ASC)
+                cur.execute(
+                    f"""
+                    SELECT day_utc, total, recruiting, expired
+                    FROM (
+                        SELECT
+                            TO_CHAR(crawled_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_utc,
+                            COUNT(*) AS total,
+                            COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting,
+                            COUNT(*) FILTER (WHERE is_closed = 1) AS expired
+                        FROM (
+                            SELECT is_closed, {_SAFE_CRAWLED_TS_SQL} AS crawled_ts
+                            FROM jobs
+                            {status_where}
+                        ) t
+                        WHERE crawled_ts IS NOT NULL
+                        GROUP BY day_utc
+                        ORDER BY day_utc DESC
+                        LIMIT 7
+                    ) recent
+                    ORDER BY day_utc ASC;
+                    """
+                )
+                daily_crawl_trend = [
+                    {
+                        "date": str(r[0]),
+                        "total": int(r[1] or 0),
+                        "recruiting": int(r[2] or 0),
+                        "expired": int(r[3] or 0),
+                    }
+                    for r in cur.fetchall()
+                ]
+
+                freshness = {
+                    "earliest_crawled_at": _format_iso_utc(fc_row[1]),
+                    "latest_crawled_at": _format_iso_utc(fc_row[2]),
+                    "latest_embedded_at": _format_iso_utc(fc_row[3]),
+                    "crawled_last_1h": int(fc_row[4] or 0),
+                    "crawled_last_24h": int(fc_row[5] or 0),
+                    "crawled_last_7d": int(fc_row[6] or 0),
+                    "crawled_last_30d": int(fc_row[7] or 0),
+                    "daily_crawl_trend": daily_crawl_trend,
+                }
+
+                completeness_fields = (
+                    ("with_salary_numeric", int(fc_row[8] or 0)),
+                    ("with_negotiable_salary", int(fc_row[9] or 0)),
+                    ("with_description", int(fc_row[10] or 0)),
+                    ("with_requirements", int(fc_row[11] or 0)),
+                    ("with_skills", int(fc_row[12] or 0)),
+                    ("with_posted_date", int(fc_row[13] or 0)),
+                    ("with_expired_date", int(fc_row[14] or 0)),
+                    ("with_company_logo", int(fc_row[15] or 0)),
+                )
+                data_completeness = {
+                    name: {"count": cnt, "pct": _pct(cnt, scoped_total)}
+                    for name, cnt in completeness_fields
+                }
+
+                # 4. Salary stats by currency (scoped to status_filter)
+                cur.execute(
+                    f"""
+                    SELECT
+                        UPPER(TRIM(salary_currency)) AS currency,
+                        COUNT(*) AS job_count,
+                        MIN(CASE
+                            WHEN COALESCE(salary_min, 0) > 0 AND COALESCE(salary_max, 0) > 0 THEN LEAST(salary_min, salary_max)
+                            WHEN COALESCE(salary_min, 0) > 0 THEN salary_min
+                            ELSE salary_max
+                        END) AS min_salary,
+                        MAX(CASE
+                            WHEN COALESCE(salary_min, 0) > 0 AND COALESCE(salary_max, 0) > 0 THEN GREATEST(salary_min, salary_max)
+                            WHEN COALESCE(salary_max, 0) > 0 THEN salary_max
+                            ELSE salary_min
+                        END) AS max_salary,
+                        AVG(salary_min) FILTER (WHERE COALESCE(salary_min, 0) > 0) AS avg_min_salary,
+                        AVG(salary_max) FILTER (WHERE COALESCE(salary_max, 0) > 0) AS avg_max_salary
+                    FROM jobs
+                    WHERE {status_cond}
+                      AND (COALESCE(salary_min, 0) > 0 OR COALESCE(salary_max, 0) > 0)
+                      AND LENGTH(TRIM(COALESCE(salary_currency, ''))) > 0
+                    GROUP BY UPPER(TRIM(salary_currency))
+                    ORDER BY job_count DESC, currency ASC;
+                    """
+                )
+                salary_stats = [
+                    {
+                        "currency": str(r[0]),
+                        "job_count": int(r[1] or 0),
+                        "min_salary": round(float(r[2]), 2),
+                        "max_salary": round(float(r[3]), 2),
+                        "avg_min_salary": round(float(r[4]), 2) if r[4] is not None else None,
+                        "avg_max_salary": round(float(r[5]), 2) if r[5] is not None else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+                # 5. Breakdown by platform (includes all configured_platforms + any extra DB sources)
+                cur.execute(
+                    f"""
+                    SELECT
+                        TRIM(source) AS platform,
+                        COUNT(*) AS total,
+                        COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting,
+                        COUNT(*) FILTER (WHERE is_closed = 1) AS expired,
+                        COUNT(*) FILTER (WHERE embedding IS NOT NULL) AS embedded,
+                        COUNT(*) FILTER (WHERE crawled_ts >= NOW() - INTERVAL '24 hours') AS crawled_last_24h,
+                        MAX(crawled_ts) AS latest_crawled_at
+                    FROM (
+                        SELECT source, is_closed, embedding, {_SAFE_CRAWLED_TS_SQL} AS crawled_ts
+                        FROM jobs
+                        {status_where}
+                    ) t
+                    WHERE LENGTH(TRIM(COALESCE(source, ''))) > 0
+                    GROUP BY TRIM(source);
+                    """
+                )
+                platform_map: Dict[str, Dict[str, Any]] = {
+                    plat: {
+                        "platform": plat,
+                        "total": 0,
+                        "recruiting": 0,
+                        "expired": 0,
+                        "embedded": 0,
+                        "crawled_last_24h": 0,
+                        "latest_crawled_at": None,
+                    }
+                    for plat in platforms_list
+                }
+                for r in cur.fetchall():
+                    plat_name = str(r[0])
+                    platform_map[plat_name] = {
+                        "platform": plat_name,
+                        "total": int(r[1] or 0),
+                        "recruiting": int(r[2] or 0),
+                        "expired": int(r[3] or 0),
+                        "embedded": int(r[4] or 0),
+                        "crawled_last_24h": int(r[5] or 0),
+                        "latest_crawled_at": _format_iso_utc(r[6]),
+                    }
+                by_platform = sorted(
+                    platform_map.values(),
+                    key=lambda item: (-item["total"], item["platform"]),
+                )
+
+                # 6. Breakdown by job level (scoped to status_filter)
+                cur.execute(
+                    f"""
+                    SELECT
+                        COALESCE(NULLIF(TRIM(job_level), ''), 'Unspecified') AS level_val,
+                        COUNT(*) AS total,
+                        COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting,
+                        COUNT(*) FILTER (WHERE is_closed = 1) AS expired
+                    FROM jobs
+                    {status_where}
+                    GROUP BY 1
+                    ORDER BY total DESC, level_val ASC;
+                    """
+                )
+                by_level = [
+                    {
+                        "value": str(r[0]),
+                        "total": int(r[1] or 0),
+                        "recruiting": int(r[2] or 0),
+                        "expired": int(r[3] or 0),
+                    }
+                    for r in cur.fetchall()
+                ]
+
+                # 7. Breakdown by canonical location (exact LIKE on 9 CANONICAL_LOCATIONS, single scan)
+                loc_selects: List[str] = []
+                loc_params: Dict[str, Any] = {}
+                for idx, canonical in enumerate(CANONICAL_LOCATIONS):
+                    key = f"loc_{idx}"
+                    loc_params[key] = f"%{canonical}%"
+                    loc_selects.append(
+                        f"COUNT(*) FILTER (WHERE locations LIKE %({key})s), "
+                        f"COUNT(*) FILTER (WHERE locations LIKE %({key})s AND is_closed = 0), "
+                        f"COUNT(*) FILTER (WHERE locations LIKE %({key})s AND is_closed = 1)"
+                    )
+                cur.execute(f"SELECT {', '.join(loc_selects)} FROM jobs {status_where};", loc_params)
+                loc_row = cur.fetchone()
+                by_location: List[Dict[str, Any]] = []
+                for idx, canonical in enumerate(CANONICAL_LOCATIONS):
+                    base = idx * 3
+                    by_location.append(
+                        {
+                            "value": canonical,
+                            "total": int(loc_row[base] or 0) if loc_row else 0,
+                            "recruiting": int(loc_row[base + 1] or 0) if loc_row else 0,
+                            "expired": int(loc_row[base + 2] or 0) if loc_row else 0,
+                        }
+                    )
+
+                # 8. Breakdown by role category (top 20 non-empty)
+                cur.execute(
+                    f"""
+                    SELECT TRIM(role_category) AS val, COUNT(*) AS cnt
+                    FROM jobs
+                    WHERE {status_cond} AND LENGTH(TRIM(COALESCE(role_category, ''))) > 0
+                    GROUP BY TRIM(role_category)
+                    ORDER BY cnt DESC, val ASC
+                    LIMIT 20;
+                    """
+                )
+                by_role_category = [{"value": str(r[0]), "count": int(r[1] or 0)} for r in cur.fetchall()]
+
+                # 9. Breakdown by employment type (top 15 non-empty)
+                cur.execute(
+                    f"""
+                    SELECT TRIM(employment_type) AS val, COUNT(*) AS cnt
+                    FROM jobs
+                    WHERE {status_cond} AND LENGTH(TRIM(COALESCE(employment_type, ''))) > 0
+                    GROUP BY TRIM(employment_type)
+                    ORDER BY cnt DESC, val ASC
+                    LIMIT 15;
+                    """
+                )
+                by_employment_type = [{"value": str(r[0]), "count": int(r[1] or 0)} for r in cur.fetchall()]
+
+                # 10. Top 15 companies
+                cur.execute(
+                    f"""
+                    SELECT
+                        TRIM(company_name) AS company_name,
+                        COUNT(*) FILTER (WHERE is_closed = 0) AS recruiting_jobs,
+                        COUNT(*) AS total_jobs
+                    FROM jobs
+                    WHERE {status_cond} AND LENGTH(TRIM(COALESCE(company_name, ''))) > 0
+                    GROUP BY TRIM(company_name)
+                    ORDER BY total_jobs DESC, recruiting_jobs DESC, company_name ASC
+                    LIMIT 15;
+                    """
+                )
+                top_companies = [
+                    {
+                        "company_name": str(r[0]),
+                        "recruiting_jobs": int(r[1] or 0),
+                        "total_jobs": int(r[2] or 0),
+                    }
+                    for r in cur.fetchall()
+                ]
+
+                # 11. Top 25 comma-separated skills (case-preserved by most common casing)
+                cur.execute(
+                    f"""
+                    WITH raw_skills AS (
+                        SELECT TRIM(s) AS skill_raw
+                        FROM jobs, LATERAL UNNEST(STRING_TO_ARRAY(COALESCE(skills, ''), ',')) AS s
+                        WHERE {status_cond} AND LENGTH(TRIM(COALESCE(skills, ''))) > 0
+                    ),
+                    cleaned AS (
+                        SELECT skill_raw, LOWER(skill_raw) AS skill_key
+                        FROM raw_skills
+                        WHERE LENGTH(skill_raw) > 0
+                    ),
+                    ranked_casing AS (
+                        SELECT
+                            skill_key,
+                            skill_raw,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY skill_key
+                                ORDER BY COUNT(*) DESC, skill_raw ASC
+                            ) AS rn
+                        FROM cleaned
+                        GROUP BY skill_key, skill_raw
+                    ),
+                    totals AS (
+                        SELECT skill_key, COUNT(*) AS total_cnt
+                        FROM cleaned
+                        GROUP BY skill_key
+                    )
+                    SELECT r.skill_raw, t.total_cnt
+                    FROM totals t
+                    JOIN ranked_casing r ON r.skill_key = t.skill_key AND r.rn = 1
+                    ORDER BY t.total_cnt DESC, r.skill_raw ASC
+                    LIMIT 25;
+                    """
+                )
+                top_skills = [{"skill": str(r[0]), "count": int(r[1] or 0)} for r in cur.fetchall()]
+
+        return {
+            "generated_at": _format_iso_utc(datetime.now(timezone.utc)),
+            "status_filter": normalized_status,
+            "overview": overview,
+            "freshness": freshness,
+            "data_completeness": data_completeness,
+            "salary_stats": salary_stats,
+            "by_platform": by_platform,
+            "by_level": by_level,
+            "by_location": by_location,
+            "by_role_category": by_role_category,
+            "by_employment_type": by_employment_type,
+            "top_companies": top_companies,
+            "top_skills": top_skills,
         }

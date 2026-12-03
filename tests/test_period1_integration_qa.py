@@ -21,6 +21,8 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import shutil
+import tempfile
 import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Set
@@ -130,10 +132,14 @@ class _QACleanupRegistry:
         with self.storage._get_connection(register_vec=False, autocommit=False) as conn:
             with conn.transaction():
                 with conn.cursor() as cur:
-                    cur.execute("DELETE FROM jobs WHERE id LIKE 'qa_p1_%';")
-                    cur.execute("DELETE FROM users WHERE user_id LIKE 'qa_p1_%';")
+                    cur.execute("DELETE FROM jobs WHERE id LIKE 'qa_p1_%' OR id LIKE 'qa_hybrid_%';")
                     cur.execute(
-                        "DELETE FROM user_cvs WHERE cv_id LIKE 'qa_p1_%' OR user_id LIKE 'qa_p1_%';"
+                        "DELETE FROM users WHERE user_id LIKE 'qa_p1_%' OR user_id LIKE 'qa_hybrid_%';"
+                    )
+                    cur.execute(
+                        "DELETE FROM user_cvs "
+                        "WHERE cv_id LIKE 'qa_p1_%' OR user_id LIKE 'qa_p1_%' "
+                        "OR cv_id LIKE 'qa_hybrid_%' OR user_id LIKE 'qa_hybrid_%';"
                     )
                     if self.extra_job_ids:
                         cur.execute(
@@ -154,7 +160,10 @@ class _QACleanupRegistry:
     def non_qa_job_count(self) -> int:
         with self.storage._get_connection(register_vec=False) as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM jobs WHERE id NOT LIKE 'qa_p1_%';")
+                cur.execute(
+                    "SELECT COUNT(*) FROM jobs "
+                    "WHERE id NOT LIKE 'qa_p1_%' AND id NOT LIKE 'qa_hybrid_%';"
+                )
                 return int(cur.fetchone()[0])
 
 
@@ -1611,3 +1620,383 @@ def test_f_t2_03_live_multi_platform_and_all(live_storage):
             with conn.transaction():
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM jobs WHERE id = ANY(%s);", (seeded_ids,))
+
+
+# ---------------------------------------------------------------------------
+# Hybrid CV + Crawl Summary Live PostgreSQL Integration Tests (H-T2-01..03)
+# ---------------------------------------------------------------------------
+
+
+def _purge_hybrid_qa_rows(
+    storage: PgVectorStorage,
+    *,
+    job_ids: List[str] | None = None,
+    user_ids: List[str] | None = None,
+    cv_ids: List[str] | None = None,
+) -> None:
+    with storage._get_connection(register_vec=False, autocommit=False) as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM jobs WHERE id LIKE 'qa_hybrid_%';")
+                cur.execute("DELETE FROM users WHERE user_id LIKE 'qa_hybrid_%';")
+                cur.execute(
+                    "DELETE FROM user_cvs WHERE cv_id LIKE 'qa_hybrid_%' OR user_id LIKE 'qa_hybrid_%';"
+                )
+                if job_ids:
+                    cur.execute("DELETE FROM jobs WHERE id = ANY(%s);", (list(job_ids),))
+                if user_ids:
+                    cur.execute("DELETE FROM users WHERE user_id = ANY(%s);", (list(user_ids),))
+                if cv_ids:
+                    cur.execute("DELETE FROM user_cvs WHERE cv_id = ANY(%s);", (list(cv_ids),))
+
+
+def test_h_t2_01_live_cv_upload_persists_embedding_profile_and_deduplicates(
+    live_storage, monkeypatch
+):
+    """H-T2-01: POST /api/jobs/cv persists 1024-d embedding & profile to Postgres and SHA-256 deduplicates re-uploads."""
+    storage, registry = live_storage
+    tmp_cv_dir = Path(tempfile.mkdtemp(prefix="qa_hybrid_cv_t2_01_"))
+    created_cv_ids: List[str] = []
+    user_id = "qa_hybrid_user_1"
+
+    try:
+        monkeypatch.setenv("CV_STORAGE_DIR", str(tmp_cv_dir))
+        cv_store = CVFileStorage(base_dir=tmp_cv_dir)
+        monkeypatch.setattr(api_mod, "storage", storage)
+        monkeypatch.setattr(api_mod, "embedder", _FastFakeEmbedder(_make_unit_vector(1024, 24)))
+        monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+        monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+        monkeypatch.setattr(api_mod, "ranker", None)
+        monkeypatch.setattr(api_mod, "role_classifier", None)
+
+        client = TestClient(api_mod.app)
+        cv_bytes = (
+            "Tran Minh QA — Senior Python Backend Engineer\n"
+            "Location: Ho Chi Minh City, Vietnam\n"
+            "Experience: 6 years building Python, FastAPI, PostgreSQL, Docker microservices.\n"
+            "Skills: Python, FastAPI, PostgreSQL, Docker, Redis, Kubernetes\n"
+        ).encode("utf-8")
+        expected_sha = hashlib.sha256(cv_bytes).hexdigest()
+
+        resp1 = client.post(
+            "/api/jobs/cv",
+            files={"file": ("qa_hybrid_cv.txt", cv_bytes, "text/plain")},
+            headers={"X-User-Id": user_id, "X-User-Role": "USER"},
+        )
+        assert resp1.status_code == 200
+        body1 = resp1.json()
+        cv_id_1 = body1["cv_id"]
+        created_cv_ids.append(cv_id_1)
+        registry.extra_cv_ids.add(cv_id_1)
+
+        assert body1["user_id"] == user_id
+        assert body1["sha256"] == expected_sha
+        assert body1["embedding_ready"] is True
+        assert body1["vector_dim"] == 1024
+        assert body1["deduplicated"] is False
+        assert "Hồ Chí Minh" in body1["extracted_profile"]["locations"]
+        assert body1["extracted_profile"]["summary_text"]
+        assert body1["extracted_profile"]["raw_text_length"] > 0
+
+        # Verify directly in live PostgreSQL user_cvs table
+        with storage._get_connection(register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT embedding IS NOT NULL, locations, summary_text, raw_text_length, sha256
+                    FROM user_cvs
+                    WHERE cv_id = %s;
+                    """,
+                    (cv_id_1,),
+                )
+                row = cur.fetchone()
+        assert row is not None
+        has_emb, db_locations, db_summary, db_raw_len, db_sha = row
+        assert has_emb is True
+        assert isinstance(db_locations, list) and "Hồ Chí Minh" in db_locations
+        assert isinstance(db_summary, str) and len(db_summary.strip()) > 0
+        assert isinstance(db_raw_len, int) and db_raw_len > 0
+        assert db_sha == expected_sha
+
+        # Re-upload identical CV bytes -> SHA-256 deduplicated, same cv_id
+        resp2 = client.post(
+            "/api/jobs/cv",
+            files={"file": ("qa_hybrid_cv_reupload.txt", cv_bytes, "text/plain")},
+            headers={"X-User-Id": user_id, "X-User-Role": "USER"},
+        )
+        assert resp2.status_code == 200
+        body2 = resp2.json()
+        assert body2["deduplicated"] is True
+        assert body2["cv_id"] == cv_id_1
+        assert body2["embedding_ready"] is True
+        assert body2["vector_dim"] == 1024
+        assert storage.count_user_cvs(user_id) == 1
+    finally:
+        _purge_hybrid_qa_rows(storage, user_ids=[user_id], cv_ids=created_cv_ids)
+        shutil.rmtree(tmp_cv_dir, ignore_errors=True)
+
+
+def test_h_t2_02_live_hybrid_cv_search_strict_explicit_filters_and_idor(
+    live_storage, monkeypatch
+):
+    """H-T2-02: Hybrid CV search enforces 404 when no CV, never auto-injects CV location/level into SQL, and blocks IDOR."""
+    storage, registry = live_storage
+    tmp_cv_dir = Path(tempfile.mkdtemp(prefix="qa_hybrid_cv_t2_02_"))
+    user_no_cv = "qa_hybrid_no_cv_user"
+    user_1 = "qa_hybrid_user_1"
+    user_2 = "qa_hybrid_user_2"
+    admin_user = "qa_hybrid_admin"
+    seeded_job_ids = [
+        "qa_hybrid_job_entry_hn",
+        "qa_hybrid_job_senior_hcm_1",
+        "qa_hybrid_job_senior_hcm_2",
+    ]
+    created_cv_ids: List[str] = []
+
+    try:
+        vec = _make_unit_vector(1024, 25)
+        monkeypatch.setenv("CV_STORAGE_DIR", str(tmp_cv_dir))
+        cv_store = CVFileStorage(base_dir=tmp_cv_dir)
+        monkeypatch.setattr(api_mod, "storage", storage)
+        monkeypatch.setattr(api_mod, "embedder", _FastFakeEmbedder(vec))
+        monkeypatch.setattr(api_mod, "cv_parser", api_mod.CVParser())
+        monkeypatch.setattr(api_mod, "cv_storage", cv_store)
+        monkeypatch.setattr(api_mod, "ranker", None)
+        monkeypatch.setattr(api_mod, "role_classifier", None)
+
+        client = TestClient(api_mod.app)
+
+        # 1. User with NO CV calling use_cv=true -> 404
+        r_no_cv = client.get(
+            "/api/jobs/search",
+            params={"use_cv": "true", "q": "Python"},
+            headers={"X-User-Id": user_no_cv, "X-User-Role": "USER"},
+        )
+        assert r_no_cv.status_code == 404
+
+        # 2. Upload CV mentioning Ho Chi Minh City + Senior Python for qa_hybrid_user_1
+        cv_bytes = (
+            "Le Van Hybrid — Senior Python Software Engineer\n"
+            "Location: Ho Chi Minh City\n"
+            "Experience: 6 years in Senior Python, FastAPI, PostgreSQL backend engineering.\n"
+            "Skills: Python, FastAPI, PostgreSQL, Docker\n"
+        ).encode("utf-8")
+        r_up = client.post(
+            "/api/jobs/cv",
+            files={"file": ("senior_hcm_python.txt", cv_bytes, "text/plain")},
+            headers={"X-User-Id": user_1, "X-User-Role": "USER"},
+        )
+        assert r_up.status_code == 200
+        up_body = r_up.json()
+        user1_cv_id = up_body["cv_id"]
+        created_cv_ids.append(user1_cv_id)
+        registry.extra_cv_ids.add(user1_cv_id)
+        assert "Hồ Chí Minh" in up_body["extracted_profile"]["locations"]
+        assert up_body["extracted_profile"]["inferred_level"] == "Senior"
+
+        # 3. Seed 1 Entry job in Hà Nội + 2 Senior jobs in Hồ Chí Minh
+        entry_hn = _make_job_dict(
+            seeded_job_ids[0],
+            source="vietnamworks",
+            title="Entry Python Developer Hanoi",
+            locations="Hà Nội",
+            is_closed=0,
+        )
+        entry_hn["job_level"] = "Entry"
+
+        senior_hcm_1 = _make_job_dict(
+            seeded_job_ids[1],
+            source="vietnamworks",
+            title="Senior Python Architect HCM 1",
+            locations="Hồ Chí Minh",
+            is_closed=0,
+        )
+        senior_hcm_1["job_level"] = "Senior"
+
+        senior_hcm_2 = _make_job_dict(
+            seeded_job_ids[2],
+            source="vietnamworks",
+            title="Senior Python Staff Engineer HCM 2",
+            locations="Hồ Chí Minh",
+            is_closed=0,
+        )
+        senior_hcm_2["job_level"] = "Senior"
+
+        assert (
+            storage.save_batch(
+                [
+                    (entry_hn, vec, "entry python hanoi"),
+                    (senior_hcm_1, vec, "senior python hcm 1"),
+                    (senior_hcm_2, vec, "senior python hcm 2"),
+                ]
+            )
+            == 3
+        )
+
+        # 4. Hybrid search with explicit level=Entry (no explicit location)
+        r_hybrid = client.get(
+            "/api/jobs/search",
+            params={"use_cv": "true", "q": "Python", "level": "Entry", "top_k": 10},
+            headers={"X-User-Id": user_1, "X-User-Role": "USER"},
+        )
+        assert r_hybrid.status_code == 200
+        hybrid_body = r_hybrid.json()
+        assert hybrid_body["used_cv"] is True
+        assert hybrid_body["cv_id"] == user1_cv_id
+        assert hybrid_body["search_mode"] == "hybrid_cv_keyword"
+        assert hybrid_body["cv_profile"] is not None
+        assert "Hồ Chí Minh" in hybrid_body["cv_profile"]["locations"]
+        assert hybrid_body["target_locations"] == []
+        assert hybrid_body["target_levels"] == ["Entry"]
+
+        returned_ids = [j["job_id"] for j in hybrid_body["jobs"]]
+        assert seeded_job_ids[0] in returned_ids
+        assert seeded_job_ids[1] not in returned_ids
+        assert seeded_job_ids[2] not in returned_ids
+        assert all("Entry" in (j.get("job_level") or "") for j in hybrid_body["jobs"])
+
+        # 5. IDOR guard: qa_hybrid_user_2 (USER) cannot use qa_hybrid_user_1's cv_id -> 404
+        r_idor = client.get(
+            "/api/jobs/search",
+            params={"use_cv": "true", "cv_id": user1_cv_id, "q": "Python"},
+            headers={"X-User-Id": user_2, "X-User-Role": "USER"},
+        )
+        assert r_idor.status_code == 404
+
+        # 6. ADMIN role CAN query using qa_hybrid_user_1's cv_id -> 200
+        r_admin = client.get(
+            "/api/jobs/search",
+            params={"use_cv": "true", "cv_id": user1_cv_id, "q": "Python", "level": "Entry"},
+            headers={"X-User-Id": admin_user, "X-User-Role": "ADMIN"},
+        )
+        assert r_admin.status_code == 200
+        admin_body = r_admin.json()
+        assert admin_body["used_cv"] is True
+        assert admin_body["cv_id"] == user1_cv_id
+        assert seeded_job_ids[0] in [j["job_id"] for j in admin_body["jobs"]]
+    finally:
+        _purge_hybrid_qa_rows(
+            storage,
+            job_ids=seeded_job_ids,
+            user_ids=[user_no_cv, user_1, user_2, admin_user],
+            cv_ids=created_cv_ids,
+        )
+        shutil.rmtree(tmp_cv_dir, ignore_errors=True)
+
+
+def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monkeypatch):
+    """H-T2-03: GET /api/jobs/crawl-summary returns exact schema keys and status=RECRUITING/EXPIRED counts matching live DB."""
+    storage, _ = live_storage
+    seeded_job_ids = [
+        "qa_hybrid_summary_rec_1",
+        "qa_hybrid_summary_exp_1",
+    ]
+    vec = _make_unit_vector(1024, 26)
+
+    try:
+        rec_job = _make_job_dict(
+            seeded_job_ids[0],
+            source="itviec",
+            title="QA Summary Recruiting Python",
+            locations="Hồ Chí Minh",
+            is_closed=0,
+        )
+        rec_job["salary_min"] = 30_000_000.0
+        rec_job["salary_max"] = 45_000_000.0
+        rec_job["salary_currency"] = "VND"
+        rec_job["employment_type"] = "Full-time"
+
+        exp_job = _make_job_dict(
+            seeded_job_ids[1],
+            source="topcv",
+            title="QA Summary Expired Java",
+            locations="Hà Nội",
+            is_closed=1,
+        )
+        exp_job["job_level"] = "Middle"
+        exp_job["skills"] = "Java, Spring Boot"
+        exp_job["employment_type"] = "Full-time"
+
+        assert storage.save_batch([(rec_job, vec, "rec"), (exp_job, None, "")]) == 2
+
+        monkeypatch.setattr(api_mod, "storage", storage)
+        client = TestClient(api_mod.app)
+
+        expected_top_keys = {
+            "generated_at",
+            "status_filter",
+            "overview",
+            "freshness",
+            "data_completeness",
+            "salary_stats",
+            "by_platform",
+            "by_level",
+            "by_location",
+            "by_role_category",
+            "by_employment_type",
+            "top_companies",
+            "top_skills",
+        }
+
+        with storage._get_connection(register_vec=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*),
+                        COUNT(*) FILTER (WHERE is_closed = 0),
+                        COUNT(*) FILTER (WHERE is_closed = 1),
+                        COUNT(*) FILTER (WHERE embedding IS NOT NULL)
+                    FROM jobs;
+                    """
+                )
+                db_total, db_recruiting, db_expired, db_embedded = [int(v) for v in cur.fetchone()]
+
+        assert db_recruiting >= 1
+        assert db_expired >= 1
+
+        # 1. Default (status=ALL)
+        r_all = client.get("/api/jobs/crawl-summary")
+        assert r_all.status_code == 200
+        s_all = r_all.json()
+        assert set(s_all.keys()) == expected_top_keys
+        assert s_all["status_filter"] == "ALL"
+        assert len(s_all["by_platform"]) >= 13
+        assert len(s_all["by_location"]) == 9
+        assert s_all["overview"]["total_jobs"] == db_total
+        assert s_all["overview"]["recruiting_jobs"] == db_recruiting
+        assert s_all["overview"]["expired_jobs"] == db_expired
+        assert s_all["overview"]["embedded_jobs"] == db_embedded
+        assert s_all["overview"]["unembedded_jobs"] == db_total - db_embedded
+        assert sum(item["total"] for item in s_all["by_platform"]) == db_total
+        assert sum(item["total"] for item in s_all["by_level"]) == db_total
+
+        # 2. status=RECRUITING
+        r_rec = client.get("/api/jobs/crawl-summary", params={"status": "RECRUITING"})
+        assert r_rec.status_code == 200
+        s_rec = r_rec.json()
+        assert set(s_rec.keys()) == expected_top_keys
+        assert s_rec["status_filter"] == "RECRUITING"
+        assert len(s_rec["by_platform"]) >= 13
+        assert len(s_rec["by_location"]) == 9
+        assert s_rec["overview"]["recruiting_jobs"] == db_recruiting
+        assert sum(item["total"] for item in s_rec["by_platform"]) == db_recruiting
+        assert all(item["expired"] == 0 for item in s_rec["by_platform"])
+        assert sum(item["total"] for item in s_rec["by_level"]) == db_recruiting
+        assert all(item["expired"] == 0 for item in s_rec["by_level"])
+
+        # 3. status=EXPIRED
+        r_exp = client.get("/api/jobs/crawl-summary", params={"status": "EXPIRED"})
+        assert r_exp.status_code == 200
+        s_exp = r_exp.json()
+        assert set(s_exp.keys()) == expected_top_keys
+        assert s_exp["status_filter"] == "EXPIRED"
+        assert len(s_exp["by_platform"]) >= 13
+        assert len(s_exp["by_location"]) == 9
+        assert s_exp["overview"]["expired_jobs"] == db_expired
+        assert sum(item["total"] for item in s_exp["by_platform"]) == db_expired
+        assert all(item["recruiting"] == 0 for item in s_exp["by_platform"])
+        assert sum(item["total"] for item in s_exp["by_level"]) == db_expired
+        assert all(item["recruiting"] == 0 for item in s_exp["by_level"])
+    finally:
+        _purge_hybrid_qa_rows(storage, job_ids=seeded_job_ids)
