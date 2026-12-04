@@ -23,18 +23,15 @@ VALID_JOB_STATUSES = {"RECRUITING", "EXPIRED", "ALL"}
 
 CONFIGURED_PLATFORMS: Tuple[str, ...] = (
     "vietnamworks",
-    "itviec",
-    "topcv",
     "topdev",
-    "careerlink",
-    "timviec365",
-    "indeed",
-    "glints",
     "careerviet",
-    "jobsgo",
-    "vieclam24h",
-    "123job",
+    "glints",
+    "careerlink",
     "ybox",
+    "job3s",
+    "joboko",
+    "devwork",
+    "aniday",
 )
 
 CANONICAL_LOCATIONS: Tuple[str, ...] = (

@@ -96,6 +96,8 @@ class GlintsCrawler(BaseCrawler):
 
             new_items_on_page = 0
             for raw_job in jobs_in_page:
+                if not isinstance(raw_job, dict):
+                    continue
                 j_id = raw_job.get("id")
                 if not j_id:
                     continue
@@ -111,7 +113,11 @@ class GlintsCrawler(BaseCrawler):
                 if existing_ids and composite_id in existing_ids:
                     continue
 
-                posting = self.parser.parse(raw_job)
+                try:
+                    posting = self.parser.parse(raw_job)
+                except Exception as e:
+                    logger.warning(f"[Glints] Failed to parse job {composite_id} on page {page}: {e}")
+                    continue
                 if not posting:
                     continue
 

@@ -137,9 +137,9 @@ def test_search_endpoint_with_filters():
 def _sample_candidates():
     return [
         {
-            "id": "itviec:101",
-            "source": "itviec",
-            "url": "https://itviec.com/it-jobs/senior-python-backend-101",
+            "id": "joboko:101",
+            "source": "joboko",
+            "url": "https://vn.joboko.com/viec-lam-senior-python-backend-101",
             "title": "Senior Python Backend Engineer",
             "company_name": "Alpha Tech",
             "locations": "Hồ Chí Minh",
@@ -178,9 +178,9 @@ def _sample_candidates():
 def _sample_mixed_candidates():
     return _sample_candidates() + [
         {
-            "id": "topcv:303",
-            "source": "topcv",
-            "url": "https://www.topcv.vn/viec-lam/expired-python-dev/303.html",
+            "id": "devwork:303",
+            "source": "devwork",
+            "url": "https://devwork.vn/viec-lam/303/expired-python-dev",
             "title": "Expired Python Developer",
             "company_name": "Legacy Corp",
             "locations": "Hồ Chí Minh",
@@ -203,12 +203,12 @@ def _sample_crawl_summary(status="ALL", configured_platforms=None):
     by_platform = [
         {
             "platform": plat,
-            "total": 10 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
-            "recruiting": 8 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
+            "total": 10 if plat == "vietnamworks" else (5 if plat == "topdev" else 0),
+            "recruiting": 8 if plat == "vietnamworks" else (5 if plat == "topdev" else 0),
             "expired": 2 if plat == "vietnamworks" else 0,
-            "embedded": 10 if plat == "vietnamworks" else (5 if plat == "itviec" else 0),
-            "crawled_last_24h": 4 if plat == "vietnamworks" else (2 if plat == "itviec" else 0),
-            "latest_crawled_at": "2026-12-03T16:00:00Z" if plat in ("vietnamworks", "itviec") else None,
+            "embedded": 10 if plat == "vietnamworks" else (5 if plat == "topdev" else 0),
+            "crawled_last_24h": 4 if plat == "vietnamworks" else (2 if plat == "topdev" else 0),
+            "latest_crawled_at": "2026-12-03T16:00:00Z" if plat in ("vietnamworks", "topdev") else None,
         }
         for plat in platforms
     ]
@@ -514,7 +514,7 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
             "user_id": "cand-1",
             "location": "Hồ Chí Minh",
             "level": "Senior",
-            "platform": "itviec",
+            "platform": "joboko",
             "top_k": "2",
             "strict_filters": "true",
         },
@@ -526,12 +526,12 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
     assert body["cv_id"] is not None
     assert "Python" in body["extracted_profile"]["skills"]
     assert body["extracted_profile"]["experience_years"] == 4.0
-    assert body["target_platforms"] == ["itviec"]
+    assert body["target_platforms"] == ["joboko"]
     assert body["total_matches"] == 2
     assert body["jobs"][0]["rank_score"] is not None
-    assert body["jobs"][0]["platform"] in ("itviec", "topdev")
+    assert body["jobs"][0]["platform"] in ("joboko", "topdev")
     assert fake_storage.last_kwargs["strict_filters"] is True
-    assert fake_storage.last_kwargs["platforms"] == ["itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["joboko"]
     assert fake_storage.last_kwargs["level"] == "Senior"
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh"]
     assert fake_storage.last_kwargs["status"] == "RECRUITING"
@@ -550,7 +550,7 @@ def test_cv_search_txt_docx_and_xgb_reranking(monkeypatch, tmp_path):
     assert resp_docx.status_code == 200
     body_docx = resp_docx.json()
     assert body_docx["ranking_model"] == "cosine_fallback"
-    assert body_docx["jobs"][0]["job_id"] == "itviec:101"
+    assert body_docx["jobs"][0]["job_id"] == "joboko:101"
 
 
 def test_cv_search_validation_413_415_422(monkeypatch, tmp_path):
@@ -598,7 +598,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
             ("q", "Python Backend"),
             ("location", "Hồ Chí Minh"),
             ("level", "Senior"),
-            ("platforms", "itviec"),
+            ("platforms", "joboko"),
             ("platforms", "vietnamworks"),
             ("strict_filters", "true"),
             ("top_k", "5"),
@@ -609,16 +609,16 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     assert data_get["total_matches"] == 2
     assert data_get["target_locations"] == ["Hồ Chí Minh"]
     assert data_get["target_level"] == "Senior"
-    assert data_get["target_platforms"] == ["itviec", "vietnamworks"]
+    assert data_get["target_platforms"] == ["joboko", "vietnamworks"]
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh"]
     assert fake_storage.last_kwargs["level"] == "Senior"
-    assert fake_storage.last_kwargs["platforms"] == ["itviec", "vietnamworks"]
+    assert fake_storage.last_kwargs["platforms"] == ["joboko", "vietnamworks"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
     # Invalid SQLi string in location enum is rejected at API boundary with 422
     resp_sqli_loc = client.post(
         "/api/jobs/search",
-        json={"keyword": "Python", "location": "' OR 1=1 --", "platform": "topcv"},
+        json={"keyword": "Python", "location": "' OR 1=1 --", "platform": "devwork"},
     )
     assert resp_sqli_loc.status_code == 422
 
@@ -628,7 +628,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
         json={
             "keyword": "Python'; DROP TABLE jobs; --",
             "location": "Hồ Chí Minh",
-            "platform": "topcv",
+            "platform": "devwork",
             "use_reranker": True,
             "top_k": 2,
         },
@@ -637,7 +637,7 @@ def test_keyword_and_filter_search_post_and_get(monkeypatch):
     data_post = resp_post.json()
     assert data_post["ranking_model"] == "xgb_ranker"
     assert data_post["target_locations"] == ["Hồ Chí Minh"]
-    assert data_post["target_platforms"] == ["topcv"]
+    assert data_post["target_platforms"] == ["devwork"]
     assert data_post["total_matches"] == 2
 
     # 503 when database fails
@@ -866,7 +866,7 @@ def test_status_filter_recruiting_expired_all_and_match_item_fields(monkeypatch,
     body_exp = r_exp.json()
     assert body_exp["status_filter"] == "EXPIRED"
     assert body_exp["total_matches"] == 1
-    assert body_exp["jobs"][0]["job_id"] == "topcv:303"
+    assert body_exp["jobs"][0]["job_id"] == "devwork:303"
     assert body_exp["jobs"][0]["is_closed"] is True
     assert body_exp["jobs"][0]["job_status"] == "EXPIRED"
     assert body_exp["jobs"][0]["expired_date"] == "2025-01-15"
@@ -879,8 +879,8 @@ def test_status_filter_recruiting_expired_all_and_match_item_fields(monkeypatch,
     assert body_all["status_filter"] == "ALL"
     assert body_all["total_matches"] == 3
     statuses = {j["job_id"]: (j["is_closed"], j["job_status"]) for j in body_all["jobs"]}
-    assert statuses["itviec:101"] == (False, "RECRUITING")
-    assert statuses["topcv:303"] == (True, "EXPIRED")
+    assert statuses["joboko:101"] == (False, "RECRUITING")
+    assert statuses["devwork:303"] == (True, "EXPIRED")
 
     # EXPIRED on POST /api/jobs/cv-search
     r_cv = client.post(
@@ -1257,18 +1257,18 @@ def test_job_match_item_includes_url_across_search_and_cv_search(monkeypatch, tm
 
     r_get = client.get("/api/jobs/search", params={"q": "Python"})
     assert r_get.status_code == 200
-    assert r_get.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+    assert r_get.json()["jobs"][0]["url"] == "https://vn.joboko.com/viec-lam-senior-python-backend-101"
 
     r_post = client.post("/api/jobs/search", json={"keyword": "Python"})
     assert r_post.status_code == 200
-    assert r_post.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+    assert r_post.json()["jobs"][0]["url"] == "https://vn.joboko.com/viec-lam-senior-python-backend-101"
 
     r_cv = client.post(
         "/api/jobs/cv-search",
         files={"file": ("resume.txt", b"Senior Python FastAPI PostgreSQL Developer 4 years", "text/plain")},
     )
     assert r_cv.status_code == 200
-    assert r_cv.json()["jobs"][0]["url"] == "https://itviec.com/it-jobs/senior-python-backend-101"
+    assert r_cv.json()["jobs"][0]["url"] == "https://vn.joboko.com/viec-lam-senior-python-backend-101"
 
 
 def test_enum_filters_openapi_dropdowns_empty_form_and_filters_endpoint(monkeypatch, tmp_path):
@@ -1366,7 +1366,7 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
             ("level", "Middle"),
             ("level", "Senior"),
             ("platform", "vietnamworks"),
-            ("platform", "itviec"),
+            ("platform", "joboko"),
             ("status", "RECRUITING"),
             ("strict_filters", "true"),
             ("top_k", "5"),
@@ -1377,10 +1377,10 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     assert b_rep["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert b_rep["target_levels"] == ["Middle", "Senior"]
     assert b_rep["target_level"] == "Middle, Senior"
-    assert b_rep["target_platforms"] == ["vietnamworks", "itviec"]
+    assert b_rep["target_platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
-    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
     # 2. GET /api/jobs/search with comma-separated query strings (exact canonical enum values)
@@ -1390,7 +1390,7 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
             "q": "Python Backend",
             "location": "Đà Nẵng, Remote",
             "level": "Middle, Senior",
-            "platform": "vietnamworks, itviec",
+            "platform": "vietnamworks, joboko",
             "strict_filters": "true",
         },
     )
@@ -1398,10 +1398,10 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     b_csv = r_get_csv.json()
     assert b_csv["target_locations"] == ["Đà Nẵng", "Remote"]
     assert b_csv["target_levels"] == ["Middle", "Senior"]
-    assert b_csv["target_platforms"] == ["vietnamworks", "itviec"]
+    assert b_csv["target_platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["locations"] == ["Đà Nẵng", "Remote"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
-    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "joboko"]
 
     # 3. POST /api/jobs/search JSON with locations/levels/platforms arrays
     r_post = client.post(
@@ -1410,7 +1410,7 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
             "keyword": "Python Backend",
             "locations": ["Hồ Chí Minh", "Hà Nội"],
             "levels": ["Middle", "Senior"],
-            "platforms": ["vietnamworks", "itviec"],
+            "platforms": ["vietnamworks", "joboko"],
             "status": "RECRUITING",
             "strict_filters": True,
             "top_k": 5,
@@ -1421,10 +1421,10 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     assert b_post["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert b_post["target_levels"] == ["Middle", "Senior"]
     assert b_post["target_level"] == "Middle, Senior"
-    assert b_post["target_platforms"] == ["vietnamworks", "itviec"]
+    assert b_post["target_platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
-    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
     # 4. POST /api/jobs/cv-search with repeated multipart form fields
@@ -1435,7 +1435,7 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
         data={
             "location": ["Hồ Chí Minh", "Hà Nội"],
             "level": ["Middle", "Senior"],
-            "platform": ["vietnamworks", "itviec"],
+            "platform": ["vietnamworks", "joboko"],
             "status": "RECRUITING",
             "strict_filters": "true",
         },
@@ -1445,10 +1445,10 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
     assert b_cv_rep["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert b_cv_rep["target_levels"] == ["Middle", "Senior"]
     assert b_cv_rep["target_level"] == "Middle, Senior"
-    assert b_cv_rep["target_platforms"] == ["vietnamworks", "itviec"]
+    assert b_cv_rep["target_platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
-    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["strict_filters"] is True
 
     # 5. POST /api/jobs/cv-search with comma-separated form strings
@@ -1458,17 +1458,17 @@ def test_multi_choice_enum_filters_get_post_cv_search_and_invalid_422(monkeypatc
         data={
             "location": "Hồ Chí Minh, Hà Nội",
             "level": "Middle, Senior",
-            "platform": "vietnamworks, itviec",
+            "platform": "vietnamworks, joboko",
         },
     )
     assert r_cv_csv.status_code == 200
     b_cv_csv = r_cv_csv.json()
     assert b_cv_csv["target_locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert b_cv_csv["target_levels"] == ["Middle", "Senior"]
-    assert b_cv_csv["target_platforms"] == ["vietnamworks", "itviec"]
+    assert b_cv_csv["target_platforms"] == ["vietnamworks", "joboko"]
     assert fake_storage.last_kwargs["locations"] == ["Hồ Chí Minh", "Hà Nội"]
     assert fake_storage.last_kwargs["level"] == ["Middle", "Senior"]
-    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["vietnamworks", "joboko"]
 
     # 6. POST /api/jobs/cv-search with empty strings -> coerced to None (no explicit overrides; falls back to CV profile)
     r_cv_empty = client.post(
@@ -1600,9 +1600,9 @@ def _entry_and_senior_candidates():
             "similarity": 0.78,
         },
         {
-            "id": "itviec:senior-1",
-            "source": "itviec",
-            "url": "https://itviec.com/it-jobs/senior-python-1",
+            "id": "joboko:senior-1",
+            "source": "joboko",
+            "url": "https://vn.joboko.com/viec-lam-senior-python-1",
             "title": "Senior Python Architect",
             "company_name": "Enterprise Co",
             "locations": "Hồ Chí Minh",
@@ -1618,9 +1618,9 @@ def _entry_and_senior_candidates():
             "similarity": 0.95,
         },
         {
-            "id": "topcv:senior-2",
-            "source": "topcv",
-            "url": "https://www.topcv.vn/viec-lam/senior-backend-2",
+            "id": "devwork:senior-2",
+            "source": "devwork",
+            "url": "https://devwork.vn/viec-lam/2/senior-backend-2",
             "title": "Senior Backend Engineer",
             "company_name": "Scale Corp",
             "locations": "Hà Nội",
@@ -1688,24 +1688,21 @@ def test_location_filter_deduplicated_exact_nine_and_ascii_rejected_422(monkeypa
 
 
 def test_platform_filter_all_and_multi_platform_across_endpoints(monkeypatch, tmp_path):
-    """F-T1-03: JobPlatformFilter has 14 values with 'all' first; 'all' clears SQL platform restriction."""
+    """F-T1-03: JobPlatformFilter has 11 values with 'all' first; 'all' clears SQL platform restriction; removed slugs return 422."""
     platform_values = [member.value for member in api_mod.JobPlatformFilter]
-    assert len(platform_values) == 14
+    assert len(platform_values) == 11
     assert platform_values[0] == "all"
     assert set(platform_values[1:]) == {
         "vietnamworks",
-        "itviec",
-        "topcv",
         "topdev",
-        "careerlink",
-        "timviec365",
-        "indeed",
-        "glints",
         "careerviet",
-        "jobsgo",
-        "vieclam24h",
-        "123job",
+        "glints",
+        "careerlink",
         "ybox",
+        "job3s",
+        "joboko",
+        "devwork",
+        "aniday",
     }
 
     fake_storage = _StrictFilteringFakeStorage(rows=_entry_and_senior_candidates())
@@ -1745,14 +1742,14 @@ def test_platform_filter_all_and_multi_platform_across_endpoints(monkeypatch, tm
     assert r_cv_all.json()["target_platforms"] == ["all"]
     assert fake_storage.last_kwargs["platforms"] is None
 
-    # 3. platform=["all", "itviec"] combined -> storage gets None, target_platforms == ["all"]
-    r_get_combo = client.get("/api/jobs/search", params=[("q", "Python"), ("platform", "all"), ("platform", "itviec")])
+    # 3. platform=["all", "joboko"] combined -> storage gets None, target_platforms == ["all"]
+    r_get_combo = client.get("/api/jobs/search", params=[("q", "Python"), ("platform", "all"), ("platform", "joboko")])
     assert r_get_combo.status_code == 200
     assert r_get_combo.json()["target_platforms"] == ["all"]
     assert r_get_combo.json()["total_matches"] == 4
     assert fake_storage.last_kwargs["platforms"] is None
 
-    r_post_combo = client.post("/api/jobs/search", json={"keyword": "Python", "platforms": ["all", "itviec"]})
+    r_post_combo = client.post("/api/jobs/search", json={"keyword": "Python", "platforms": ["all", "joboko"]})
     assert r_post_combo.status_code == 200
     assert r_post_combo.json()["target_platforms"] == ["all"]
     assert fake_storage.last_kwargs["platforms"] is None
@@ -1760,14 +1757,14 @@ def test_platform_filter_all_and_multi_platform_across_endpoints(monkeypatch, tm
     r_cv_combo = client.post(
         "/api/jobs/cv-search",
         files={"file": ("cv_combo.txt", cv_bytes, "text/plain")},
-        data={"platform": ["all", "itviec"]},
+        data={"platform": ["all", "joboko"]},
     )
     assert r_cv_combo.status_code == 200
     assert r_cv_combo.json()["target_platforms"] == ["all"]
     assert fake_storage.last_kwargs["platforms"] is None
 
-    # 4. Multi-platform ["vietnamworks", "itviec", "topcv"] -> passes all 3, excludes topdev
-    three_platforms = ["vietnamworks", "itviec", "topcv"]
+    # 4. Multi-platform ["vietnamworks", "joboko", "devwork"] -> passes all 3, excludes topdev
+    three_platforms = ["vietnamworks", "joboko", "devwork"]
 
     r_get_3 = client.get(
         "/api/jobs/search",
@@ -1796,6 +1793,19 @@ def test_platform_filter_all_and_multi_platform_across_endpoints(monkeypatch, tm
     assert b_cv_3["target_platforms"] == three_platforms
     assert fake_storage.last_kwargs["platforms"] == three_platforms
     assert {j["platform"] for j in b_cv_3["jobs"]}.issubset(set(three_platforms))
+
+    # 5. Tier 2 API contract: removed WAF-blocked platform slugs MUST be rejected with HTTP 422
+    for removed_slug in ("itviec", "topcv", "123job", "indeed", "jobsgo", "timviec365", "vieclam24h"):
+        assert client.get("/api/jobs/search", params={"q": "Python", "platform": removed_slug}).status_code == 422
+        assert client.post("/api/jobs/search", json={"keyword": "Python", "platform": removed_slug}).status_code == 422
+        assert (
+            client.post(
+                "/api/jobs/cv-search",
+                files={"file": ("cv_removed.txt", cv_bytes, "text/plain")},
+                data={"platform": removed_slug},
+            ).status_code
+            == 422
+        )
 
 
 def test_strict_filters_default_true_entry_never_leaks_senior_and_opt_in_false(monkeypatch, tmp_path):
@@ -1887,7 +1897,7 @@ def test_strict_filters_default_true_entry_never_leaks_senior_and_opt_in_false(m
 
 
 def test_openapi_schema_locations_platforms_and_strict_defaults():
-    """F-T1-05: /api/jobs/openapi.json has 9 locations, 14 platforms ('all' first), array-$ref without anyOf, strict_filters=True."""
+    """F-T1-05: /api/jobs/openapi.json has 9 locations, 11 platforms ('all' first), array-$ref without anyOf, strict_filters=True."""
     app.openapi_schema = None
     client = TestClient(app)
     resp = client.get("/api/jobs/openapi.json")
@@ -1895,13 +1905,13 @@ def test_openapi_schema_locations_platforms_and_strict_defaults():
     schema = resp.json()
     comps = schema["components"]["schemas"]
 
-    # 9 unique canonical locations, 14 platforms with "all" first
+    # 9 unique canonical locations, 11 platforms with "all" first
     loc_enum = comps["JobLocationFilter"]["enum"]
     assert loc_enum == list(CANONICAL_LOCATIONS)
     assert len(loc_enum) == 9
 
     plat_enum = comps["JobPlatformFilter"]["enum"]
-    assert len(plat_enum) == 14
+    assert len(plat_enum) == 11
     assert plat_enum[0] == "all"
 
     # GET /api/jobs/search params: array of $ref without anyOf, strict_filters defaults to True, use_cv defaults to False
@@ -2199,7 +2209,7 @@ def test_hybrid_search_use_cv_auto_latest_blended_vector_and_explicit_filters_on
             "q": "Go Kubernetes",
             "location": "Hà Nội",
             "level": "Middle",
-            "platform": "itviec",
+            "platform": "joboko",
             "top_k": "2",
         },
         headers=headers,
@@ -2213,12 +2223,12 @@ def test_hybrid_search_use_cv_auto_latest_blended_vector_and_explicit_filters_on
     assert b_hyb["target_role"] == "Go Kubernetes"
     assert b_hyb["target_locations"] == ["Hà Nội"]
     assert b_hyb["target_levels"] == ["Middle"]
-    assert b_hyb["target_platforms"] == ["itviec"]
+    assert b_hyb["target_platforms"] == ["joboko"]
     assert b_hyb["ranking_model"] == "xgb_ranker"
     assert fake_storage.last_kwargs["query_vector"] == pytest.approx([inv_sqrt2, inv_sqrt2, 0.0, 0.0], abs=1e-6)
     assert fake_storage.last_kwargs["locations"] == ["Hà Nội"]
     assert fake_storage.last_kwargs["level"] == "Middle"
-    assert fake_storage.last_kwargs["platforms"] == ["itviec"]
+    assert fake_storage.last_kwargs["platforms"] == ["joboko"]
 
     # 3. Opt-out XGBRanker with use_reranker=false
     r_no_rerank = client.get(

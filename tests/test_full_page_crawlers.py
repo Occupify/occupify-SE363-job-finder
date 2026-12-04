@@ -9,37 +9,31 @@ from unittest.mock import MagicMock
 import pytest
 
 from crawler.crawlers import (
+    AnidayCrawler,
     CareerLinkCrawler,
     CareerVietCrawler,
+    DevworkCrawler,
     GlintsCrawler,
-    ITviecCrawler,
-    IndeedCrawler,
-    JobsGOCrawler,
-    OneTwoThreeJobCrawler,
-    TimViec365Crawler,
-    TopCVCrawler,
+    Job3sCrawler,
+    JobokoCrawler,
     TopDevCrawler,
-    Vieclam24hCrawler,
     VietnamWorksCrawler,
     YboxCrawler,
 )
 from crawler.models.job import JobPosting
 
 
-ALL_13_CRAWLERS = [
+ALL_10_CRAWLERS = [
     VietnamWorksCrawler,
-    ITviecCrawler,
-    CareerLinkCrawler,
-    TimViec365Crawler,
-    IndeedCrawler,
-    TopCVCrawler,
     TopDevCrawler,
-    GlintsCrawler,
     CareerVietCrawler,
-    JobsGOCrawler,
-    Vieclam24hCrawler,
-    OneTwoThreeJobCrawler,
+    GlintsCrawler,
+    CareerLinkCrawler,
     YboxCrawler,
+    Job3sCrawler,
+    JobokoCrawler,
+    DevworkCrawler,
+    AnidayCrawler,
 ]
 
 
@@ -96,59 +90,8 @@ def test_daily_crawler_github_workflow_deleted():
 
 
 # ---------------------------------------------------------------------------
-# T1-02: Full-Page Crawling Beyond 5 Pages (job123, jobsgo, topdev, vieclam24h, ybox)
+# T1-02: Full-Page Crawling Beyond 5 Pages (topdev, ybox)
 # ---------------------------------------------------------------------------
-
-
-def test_job123_crawls_beyond_5_pages_and_stops_on_empty_or_duplicate(monkeypatch):
-    crawler = OneTwoThreeJobCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(crawler, "sleep", lambda: None)
-
-    pages_seen = []
-
-    def fake_fetch(url, **kwargs):
-        page = int(url.split("page=")[1])
-        pages_seen.append(page)
-        if page <= 8:
-            return _make_resp(200, text=f'<a href="https://123job.vn/viec-lam/dev-job-{page}">Job {page}</a>')
-        return _make_resp(200, text="<div>No more jobs</div>")
-
-    monkeypatch.setattr(crawler, "fetch", fake_fetch)
-    urls = list(crawler.get_job_urls(max_pages=None))
-    assert len(urls) == 8
-    assert pages_seen == list(range(1, 10))
-
-    # Duplicate-only page terminates immediately
-    dup_pages = []
-
-    def fake_fetch_dup(url, **kwargs):
-        page = int(url.split("page=")[1])
-        dup_pages.append(page)
-        return _make_resp(200, text='<a href="https://123job.vn/viec-lam/same-job-1">Same</a>')
-
-    monkeypatch.setattr(crawler, "fetch", fake_fetch_dup)
-    dup_urls = list(crawler.get_job_urls(max_pages=None))
-    assert dup_urls == ["https://123job.vn/viec-lam/same-job-1"]
-    assert dup_pages == [1, 2]
-
-
-def test_jobsgo_crawls_beyond_5_pages_and_stops_on_empty_or_duplicate(monkeypatch):
-    crawler = JobsGOCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(crawler, "sleep", lambda: None)
-
-    pages_seen = []
-
-    def fake_fetch(url, **kwargs):
-        page = int(url.split("page=")[1])
-        pages_seen.append(page)
-        if page <= 8:
-            return _make_resp(200, text=f'<a href="/viec-lam/python-dev-{page}.html">Job {page}</a>')
-        return _make_resp(200, text="<div>Empty</div>")
-
-    monkeypatch.setattr(crawler, "fetch", fake_fetch)
-    urls = list(crawler.get_job_urls(max_pages=None))
-    assert len(urls) == 8
-    assert pages_seen == list(range(1, 10))
 
 
 def test_topdev_crawls_beyond_5_pages_and_deduplicates_repeated_pages(monkeypatch):
@@ -172,25 +115,6 @@ def test_topdev_crawls_beyond_5_pages_and_deduplicates_repeated_pages(monkeypatc
     assert pages_seen == list(range(1, 10))
 
 
-def test_vieclam24h_crawls_beyond_5_pages_and_stops_on_empty(monkeypatch):
-    crawler = Vieclam24hCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(crawler, "sleep", lambda: None)
-
-    pages_seen = []
-
-    def fake_fetch(url, **kwargs):
-        page = int(url.split("page=")[1])
-        pages_seen.append(page)
-        if page <= 8:
-            return _make_resp(200, text=f'<a href="/it/dev-id{1000 + page}.html">Job {page}</a>')
-        return _make_resp(200, text="<div>No results</div>")
-
-    monkeypatch.setattr(crawler, "fetch", fake_fetch)
-    urls = list(crawler.get_job_urls(max_pages=None))
-    assert len(urls) == 8
-    assert pages_seen == list(range(1, 10))
-
-
 def test_ybox_crawls_beyond_5_pages_and_stops_on_empty(monkeypatch):
     crawler = YboxCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(crawler, "sleep", lambda: None)
@@ -198,29 +122,31 @@ def test_ybox_crawls_beyond_5_pages_and_stops_on_empty(monkeypatch):
     pages_seen = []
 
     def fake_fetch(url, **kwargs):
-        page = int(url.split("page_")[1].split(".json")[0])
+        assert url.startswith("https://ybox.vn/tuyen-dung")
+        page = int(url.split("page=")[1]) if "page=" in url else 1
         pages_seen.append(page)
         if page <= 8:
-            payload = {
-                "data": {
-                    "AllPosts": {
+            state = {
+                "app": {
+                    "initialPosts": {
                         "NewestPosts": {"edges": [{"_id": f"yb_{page}", "title": f"Job {page}"}]},
                         "HighlightPosts": {"edges": []},
                         "SelectivePosts": {"edges": []},
                     }
                 }
             }
-            return _make_resp(200, json_data=payload)
-        payload = {
-            "data": {
-                "AllPosts": {
-                    "NewestPosts": {"edges": []},
-                    "HighlightPosts": {"edges": []},
-                    "SelectivePosts": {"edges": []},
+        else:
+            state = {
+                "app": {
+                    "initialPosts": {
+                        "NewestPosts": {"edges": []},
+                        "HighlightPosts": {"edges": []},
+                        "SelectivePosts": {"edges": []},
+                    }
                 }
             }
-        }
-        return _make_resp(200, json_data=payload)
+        html = f"<html><body><script>window.__INITIAL_STATE__ = {json.dumps(state)};</script></body></html>"
+        return _make_resp(200, text=html)
 
     monkeypatch.setattr(crawler, "fetch", fake_fetch)
     edges = list(crawler.get_job_urls(max_pages=None))
@@ -229,89 +155,11 @@ def test_ybox_crawls_beyond_5_pages_and_stops_on_empty(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# T1-02: Indeed Multi-Page &start=0, 10, 20... Pagination
-# ---------------------------------------------------------------------------
-
-
-def test_indeed_paginates_start_offsets_per_keyword(monkeypatch):
-    dedup = _InMemoryDedup()
-    crawler = IndeedCrawler(redis_dedup=dedup, delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(crawler, "sleep", lambda: None)
-
-    now = datetime.now(timezone.utc)
-    exp_15d = (now + timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    search_urls_called = []
-
-    def fake_fetch(url, **kwargs):
-        if "&vjk=" in url:
-            jk = url.split("&vjk=")[1]
-            return _make_resp(200, text=f"<html><body>Detail {jk}</body></html>")
-        search_urls_called.append(url)
-        assert "&start=" in url, f"Indeed search URL must include &start= pagination: {url}"
-        offset = int(url.split("&start=")[1].split("&")[0])
-        if offset in (0, 10, 20):
-            jk = f"jk_{offset}"
-            return _make_resp(200, text=f'<a data-jk="{jk}" href="/rc/clk?jk={jk}">Job</a>')
-        return _make_resp(200, text="<div>No more jobs</div>")
-
-    monkeypatch.setattr(crawler, "fetch", fake_fetch)
-    monkeypatch.setattr(
-        crawler.parser,
-        "parse",
-        lambda html, url="": JobPosting(
-            id=f"indeed:{url.split('vjk=')[1]}",
-            source="indeed",
-            original_id=url.split("vjk=")[1],
-            url=url,
-            title=f"Python Dev {url.split('vjk=')[1]}",
-            company_name="Indeed Co",
-            expired_date=exp_15d,
-        ),
-    )
-
-    jobs = list(crawler.crawl(query="python", max_pages=None))
-    assert [j.original_id for j in jobs] == ["jk_0", "jk_10", "jk_20"]
-    assert any("&start=0" in u for u in search_urls_called)
-    assert any("&start=10" in u for u in search_urls_called)
-    assert any("&start=20" in u for u in search_urls_called)
-    assert any("&start=30" in u for u in search_urls_called)
-
-
-# ---------------------------------------------------------------------------
 # T1-03: Worst Case — Infinite Loop Halts at max_safety_pages & Non-200 Stops Cleanly
 # ---------------------------------------------------------------------------
 
 
-def test_five_crawlers_halt_at_max_safety_pages_on_infinite_loop(monkeypatch):
-    # 123job
-    c1 = OneTwoThreeJobCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(c1, "sleep", lambda: None)
-    c1_calls = 0
-
-    def c1_fetch(url, **kw):
-        nonlocal c1_calls
-        c1_calls += 1
-        return _make_resp(200, text=f'<a href="https://123job.vn/viec-lam/inf-{c1_calls}">J</a>')
-
-    monkeypatch.setattr(c1, "fetch", c1_fetch)
-    assert len(list(c1.get_job_urls(max_pages=None, max_safety_pages=10))) == 10
-    assert c1_calls == 10
-
-    # JobsGO
-    c2 = JobsGOCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(c2, "sleep", lambda: None)
-    c2_calls = 0
-
-    def c2_fetch(url, **kw):
-        nonlocal c2_calls
-        c2_calls += 1
-        return _make_resp(200, text=f'<a href="/viec-lam/inf-{c2_calls}.html">J</a>')
-
-    monkeypatch.setattr(c2, "fetch", c2_fetch)
-    assert len(list(c2.get_job_urls(max_pages=None, max_safety_pages=10))) == 10
-    assert c2_calls == 10
-
+def test_active_crawlers_halt_at_max_safety_pages_on_infinite_loop(monkeypatch):
     # TopDev
     c3 = TopDevCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(c3, "sleep", lambda: None)
@@ -326,21 +174,7 @@ def test_five_crawlers_halt_at_max_safety_pages_on_infinite_loop(monkeypatch):
     assert len(list(c3.get_job_urls(max_pages=None, max_safety_pages=10))) == 10
     assert c3_calls == 10
 
-    # Vieclam24h
-    c4 = Vieclam24hCrawler(delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(c4, "sleep", lambda: None)
-    c4_calls = 0
-
-    def c4_fetch(url, **kw):
-        nonlocal c4_calls
-        c4_calls += 1
-        return _make_resp(200, text=f'<a href="/it/inf-id{c4_calls}.html">J</a>')
-
-    monkeypatch.setattr(c4, "fetch", c4_fetch)
-    assert len(list(c4.get_job_urls(max_pages=None, max_safety_pages=10))) == 10
-    assert c4_calls == 10
-
-    # Ybox
+    # Ybox (SSR __INITIAL_STATE__)
     c5 = YboxCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(c5, "sleep", lambda: None)
     c5_calls = 0
@@ -348,18 +182,16 @@ def test_five_crawlers_halt_at_max_safety_pages_on_infinite_loop(monkeypatch):
     def c5_fetch(url, **kw):
         nonlocal c5_calls
         c5_calls += 1
-        return _make_resp(
-            200,
-            json_data={
-                "data": {
-                    "AllPosts": {
-                        "NewestPosts": {"edges": [{"_id": f"inf_{c5_calls}"}]},
-                        "HighlightPosts": {"edges": []},
-                        "SelectivePosts": {"edges": []},
-                    }
+        state = {
+            "app": {
+                "initialPosts": {
+                    "NewestPosts": {"edges": [{"_id": f"inf_{c5_calls}"}]},
+                    "HighlightPosts": {"edges": []},
+                    "SelectivePosts": {"edges": []},
                 }
-            },
-        )
+            }
+        }
+        return _make_resp(200, text=f"<script>window.__INITIAL_STATE__ = {json.dumps(state)};</script>")
 
     monkeypatch.setattr(c5, "fetch", c5_fetch)
     assert len(list(c5.get_job_urls(max_pages=None, max_safety_pages=10))) == 10
@@ -398,38 +230,7 @@ def test_remaining_crawlers_enforce_max_safety_pages_on_infinite_loop(monkeypatc
     assert len(vw_jobs) == 6
     assert vw_pages == [0, 1, 2, 3, 4, 5]
 
-    # Indeed
-    ind = IndeedCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(ind, "sleep", lambda: None)
-    ind_search_calls = 0
-
-    def ind_fetch(url, **kw):
-        nonlocal ind_search_calls
-        if "&vjk=" in url:
-            return _make_resp(200, text="<html>detail</html>")
-        ind_search_calls += 1
-        return _make_resp(200, text=f'<a data-jk="inf{ind_search_calls}">J</a>')
-
-    monkeypatch.setattr(ind, "fetch", ind_fetch)
-    monkeypatch.setattr(
-        ind.parser,
-        "parse",
-        lambda html, url="": JobPosting(
-            id=f"indeed:{url.split('vjk=')[1]}",
-            source="indeed",
-            original_id=url.split("vjk=")[1],
-            url=url,
-            title="Dev",
-            company_name="Co",
-            expired_date=exp_15d,
-        ),
-    )
-    ind_jobs = list(ind.crawl(query="python", max_pages=None, max_safety_pages=5))
-    assert len(ind_jobs) == 5
-    assert ind_search_calls == 5
-
-    # CareerLink, CareerViet, Glints, ITviec, TimViec365, TopCV — verify safety cap on page loop
-    # Test Glints (JSON in __NEXT_DATA__)
+    # Glints (JSON in __NEXT_DATA__)
     gl = GlintsCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(gl, "sleep", lambda: None)
     gl_calls = 0
@@ -486,89 +287,59 @@ def test_remaining_crawlers_enforce_max_safety_pages_on_infinite_loop(monkeypatc
     assert len(cv_jobs) == 7
     assert cv_calls == 7
 
-    # CareerLink, ITviec, TimViec365, TopCV
-    html_crawlers = [
-        (
-            CareerLinkCrawler,
-            "careerlink",
-            lambda p: f'<a href="/tim-viec-lam/python-dev/{100 + p}">J</a>',
-            lambda p: f"careerlink:{100 + p}",
-        ),
-        (
-            ITviecCrawler,
-            "itviec",
-            lambda p: f'<h3 data-url="https://itviec.com/it-jobs/dev-{1000 + p}">J</h3>',
-            lambda p: f"itviec:{1000 + p}",
-        ),
-        (
-            TimViec365Crawler,
-            "timviec365",
-            lambda p: f'<a href="/dev-p{2000 + p}.html">J</a>',
-            lambda p: f"timviec365:{2000 + p}",
-        ),
-        (
-            TopCVCrawler,
-            "topcv",
-            lambda p: f'<a href="https://www.topcv.vn/viec-lam/dev/{3000 + p}.html">J</a>',
-            lambda p: f"topcv:{3000 + p}",
-        ),
-    ]
-    for cls, src_name, make_list_html, make_id in html_crawlers:
-        c = cls(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
-        monkeypatch.setattr(c, "sleep", lambda: None)
-        list_calls = 0
+    # CareerLink
+    c = CareerLinkCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
+    monkeypatch.setattr(c, "sleep", lambda: None)
+    list_calls = 0
 
-        def _make_fetch(mlh):
-            def _f(url, **kw):
-                nonlocal list_calls
-                if "page=" in url:
-                    list_calls += 1
-                    return _make_resp(200, text=mlh(list_calls))
-                return _make_resp(200, text="<html>detail</html>")
+    def _cl_fetch(url, **kw):
+        nonlocal list_calls
+        if "page=" in url:
+            list_calls += 1
+            return _make_resp(200, text=f'<a href="/tim-viec-lam/python-dev/{100 + list_calls}">J</a>')
+        return _make_resp(200, text="<html>detail</html>")
 
-            return _f
-
-        monkeypatch.setattr(c, "fetch", _make_fetch(make_list_html))
-        monkeypatch.setattr(
-            c.parser,
-            "parse",
-            lambda html, url="", _mi=make_id, _src=src_name: JobPosting(
-                id=_mi(list_calls),
-                source=_src,
-                original_id=str(list_calls),
-                url=url,
-                title="Dev",
-                company_name="Co",
-                expired_date=exp_15d,
-            ),
-        )
-        jobs = list(c.crawl(max_pages=None, max_safety_pages=6))
-        assert len(jobs) == 6, f"{cls.__name__} failed max_safety_pages cap"
-        assert list_calls == 6
+    monkeypatch.setattr(c, "fetch", _cl_fetch)
+    monkeypatch.setattr(
+        c.parser,
+        "parse",
+        lambda html, url="": JobPosting(
+            id=f"careerlink:{100 + list_calls}",
+            source="careerlink",
+            original_id=str(list_calls),
+            url=url,
+            title="Dev",
+            company_name="Co",
+            expired_date=exp_15d,
+        ),
+    )
+    jobs = list(c.crawl(max_pages=None, max_safety_pages=6))
+    assert len(jobs) == 6
+    assert list_calls == 6
 
 
 def test_http_403_mid_pagination_stops_cleanly(monkeypatch):
-    crawler = OneTwoThreeJobCrawler(delay_min=0.0, delay_max=0.0)
+    crawler = TopDevCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(crawler, "sleep", lambda: None)
 
     def fake_fetch(url, **kw):
-        page = int(url.split("page=")[1])
+        page = int(url.split("page=")[1].split("&")[0])
         if page <= 2:
-            return _make_resp(200, text=f'<a href="https://123job.vn/viec-lam/ok-{page}">J</a>')
+            return _make_resp(200, json_data={"data": [{"id": page, "title": f"Dev {page}"}]})
         return _make_resp(403, text="Forbidden")
 
     monkeypatch.setattr(crawler, "fetch", fake_fetch)
-    urls = list(crawler.get_job_urls(max_pages=None))
-    assert len(urls) == 2
+    items = list(crawler.get_job_urls(max_pages=None))
+    assert len(items) == 2
 
 
 # ---------------------------------------------------------------------------
-# T1-02: All 13 Crawlers Default close_within_days=None & Accept 15-day Active Jobs
+# T1-02: All 10 Crawlers Default close_within_days=None & Accept 15-day Active Jobs
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("crawler_cls", ALL_13_CRAWLERS)
-def test_all_13_crawlers_signature_defaults_close_within_days_none_and_has_safety_cap(crawler_cls):
+@pytest.mark.parametrize("crawler_cls", ALL_10_CRAWLERS)
+def test_all_10_crawlers_signature_defaults_close_within_days_none_and_has_safety_cap(crawler_cls):
     sig = inspect.signature(crawler_cls.crawl)
     assert "close_within_days" in sig.parameters, f"{crawler_cls.__name__}.crawl missing close_within_days"
     assert sig.parameters["close_within_days"].default is None, (
@@ -578,7 +349,7 @@ def test_all_13_crawlers_signature_defaults_close_within_days_none_and_has_safet
     assert "max_safety_pages" in sig.parameters, f"{crawler_cls.__name__}.crawl missing max_safety_pages"
 
 
-def test_five_crawlers_accept_15_day_active_job_by_default(monkeypatch):
+def test_active_crawlers_accept_15_day_active_job_by_default(monkeypatch):
     now = datetime.now(timezone.utc)
     exp_15d = (now + timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -612,23 +383,6 @@ def test_five_crawlers_accept_15_day_active_job_by_default(monkeypatch):
     )
     monkeypatch.setattr(yb, "fetch", lambda url, **kw: None)
     assert len(list(yb.crawl(max_pages=1))) == 1
-
-    # 123job, JobsGO, Vieclam24h
-    html = (
-        f'<script type="application/ld+json">{{"@type":"JobPosting","title":"15d Job",'
-        f'"hiringOrganization":{{"name":"Co"}},"validThrough":"{exp_15d}"}}</script>'
-    )
-    for cls, url in [
-        (OneTwoThreeJobCrawler, "https://123job.vn/viec-lam/dev-15d"),
-        (JobsGOCrawler, "https://jobsgo.vn/viec-lam/dev-1515.html"),
-        (Vieclam24hCrawler, "https://vieclam24h.vn/it/dev-id1515.html"),
-    ]:
-        c = cls(delay_min=0.0, delay_max=0.0)
-        monkeypatch.setattr(c, "sleep", lambda: None)
-        monkeypatch.setattr(c, "get_job_urls", lambda _u=url, **kw: iter([_u]))
-        monkeypatch.setattr(c, "fetch", lambda u, **kw: _make_resp(200, text=html))
-        jobs = list(c.crawl(max_pages=1))
-        assert len(jobs) == 1, f"{cls.__name__} dropped a 15-day active job by default"
 
 
 # ---------------------------------------------------------------------------
@@ -729,21 +483,18 @@ def test_handle_crawl_runs_maintenance_sequential_order_and_isolates_failure(mon
     real_sm_cls = rc.StateManager
     monkeypatch.setattr(rc, "StateManager", lambda: real_sm_cls(state_file=state_file))
 
-    # Patch all 13 crawler classes: vietnamworks fails after 1 job; itviec & remaining succeed sequentially
+    # Patch all 10 crawler classes: vietnamworks fails after 1 job; topdev & remaining succeed sequentially
     crawler_attr_map = [
         ("VietnamWorksCrawler", "vietnamworks", True),
-        ("ITviecCrawler", "itviec", False),
-        ("CareerLinkCrawler", "careerlink", False),
-        ("TimViec365Crawler", "timviec365", False),
-        ("IndeedCrawler", "indeed", False),
-        ("TopCVCrawler", "topcv", False),
         ("TopDevCrawler", "topdev", False),
-        ("GlintsCrawler", "glints", False),
         ("CareerVietCrawler", "careerviet", False),
-        ("JobsGOCrawler", "jobsgo", False),
-        ("Vieclam24hCrawler", "vieclam24h", False),
-        ("OneTwoThreeJobCrawler", "123job", False),
+        ("GlintsCrawler", "glints", False),
+        ("CareerLinkCrawler", "careerlink", False),
         ("YboxCrawler", "ybox", False),
+        ("Job3sCrawler", "job3s", False),
+        ("JobokoCrawler", "joboko", False),
+        ("DevworkCrawler", "devwork", False),
+        ("AnidayCrawler", "aniday", False),
     ]
     for attr_name, src_name, fail_flag in crawler_attr_map:
         monkeypatch.setattr(rc, attr_name, _make_crawler_cls(src_name, should_fail=fail_flag))
@@ -787,20 +538,20 @@ def test_handle_crawl_runs_maintenance_sequential_order_and_isolates_failure(mon
     # 1. Maintenance ran before platforms with configured retention days
     assert maintenance_calls == [("mark_expired_jobs",), ("prune_expired_jobs", 45)]
 
-    # 2. Strict sequential execution: vietnamworks started first and crashed, then itviec..ybox all ran strictly in order
+    # 2. Strict sequential execution: vietnamworks started first and crashed, then topdev..aniday all ran strictly in order
     assert execution_log[0] == "start:vietnamworks"
-    assert execution_log[1:3] == ["start:itviec", "end:itviec"]
-    assert execution_log[-2:] == ["start:ybox", "end:ybox"]
+    assert execution_log[1:3] == ["start:topdev", "end:topdev"]
+    assert execution_log[-2:] == ["start:aniday", "end:aniday"]
     # Partial batch from failing vietnamworks was flushed AND subsequent platforms saved
     flattened_saved = [jid for batch in saved_batches for jid in batch]
     assert "vietnamworks:1" in flattened_saved
-    assert "itviec:1" in flattened_saved
-    assert "ybox:1" in flattened_saved
+    assert "topdev:1" in flattened_saved
+    assert "aniday:1" in flattened_saved
 
-    # 3. Checkpoint persisted status="failed" for vietnamworks and "completed" for itviec
+    # 3. Checkpoint persisted status="failed" for vietnamworks and "completed" for topdev
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     assert state_data["vietnamworks"]["status"] == "failed"
-    assert state_data["itviec"]["status"] == "completed"
+    assert state_data["topdev"]["status"] == "completed"
 
 
 def test_run_crawler_cli_defaults_for_crawl_and_schedule(monkeypatch):
@@ -965,32 +716,6 @@ def test_remaining_crawlers_forward_close_within_days_to_freshness_filter(monkey
         )
         assert len(list(vw.crawl(max_pages=1, close_within_days=close_days))) == expected
 
-    # Indeed
-    for close_days, expected in [(None, 1), (7, 0)]:
-        ind = IndeedCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
-        monkeypatch.setattr(ind, "sleep", lambda: None)
-        monkeypatch.setattr(
-            ind,
-            "fetch",
-            lambda url, **kw: _make_resp(200, text="<html>detail</html>")
-            if "&vjk=" in url
-            else _make_resp(200, text='<a data-jk="abc123">J</a>'),
-        )
-        monkeypatch.setattr(
-            ind.parser,
-            "parse",
-            lambda html, url="": JobPosting(
-                id="indeed:abc123",
-                source="indeed",
-                original_id="abc123",
-                url=url,
-                title="Dev",
-                company_name="Co",
-                expired_date=exp_15d,
-            ),
-        )
-        assert len(list(ind.crawl(query="python", max_pages=1, close_within_days=close_days))) == expected
-
     # Glints
     for close_days, expected in [(None, 1), (7, 0)]:
         gl = GlintsCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
@@ -1036,12 +761,9 @@ def test_remaining_crawlers_forward_close_within_days_to_freshness_filter(monkey
         )
         assert len(list(cv.crawl(max_pages=1, close_within_days=close_days))) == expected
 
-    # CareerLink, ITviec, TimViec365, TopCV
+    # CareerLink
     for cls, src_name, list_html in [
         (CareerLinkCrawler, "careerlink", '<a href="/tim-viec-lam/dev/101">J</a>'),
-        (ITviecCrawler, "itviec", '<h3 data-url="https://itviec.com/it-jobs/dev-1001">J</h3>'),
-        (TimViec365Crawler, "timviec365", '<a href="/dev-p2001.html">J</a>'),
-        (TopCVCrawler, "topcv", '<a href="https://www.topcv.vn/viec-lam/dev/3001.html">J</a>'),
     ]:
         for close_days, expected in [(None, 1), (7, 0)]:
             c = cls(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
@@ -1071,7 +793,7 @@ def test_remaining_crawlers_forward_close_within_days_to_freshness_filter(monkey
             )
 
 
-def test_topdev_and_indeed_error_and_mosaic_edge_cases(monkeypatch):
+def test_topdev_error_and_pagination_edge_cases(monkeypatch):
     # TopDev: non-200 and JSON decode error break cleanly, max_pages respected
     td = TopDevCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(td, "sleep", lambda: None)
@@ -1089,46 +811,3 @@ def test_topdev_and_indeed_error_and_mosaic_edge_cases(monkeypatch):
     )
     assert len(list(td.get_job_urls(max_pages=2, on_page_start=page_seen.append))) == 2
     assert page_seen == [1, 2]
-
-    # Indeed: mosaic JSON extraction, non-200 termination, max_pages termination
-    ind = IndeedCrawler(redis_dedup=_InMemoryDedup(), delay_min=0.0, delay_max=0.0)
-    monkeypatch.setattr(ind, "sleep", lambda: None)
-    mosaic_json = json.dumps(
-        {
-            "metaData": {
-                "mosaicProviderJobCardsModel": {
-                    "results": [
-                        {"jobkey": "mk1", "expired": False},
-                        {"jobkey": "mk_exp", "expired": True},
-                    ]
-                }
-            }
-        }
-    )
-    mosaic_html = f'<script>window.mosaic.providerData["mosaic-provider-jobcards"]={mosaic_json};</script>'
-    now = datetime.now(timezone.utc)
-    exp_15d = (now + timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def fake_ind_fetch(url, **kw):
-        if "&vjk=" in url:
-            return _make_resp(200, text="<html>detail</html>")
-        if "&start=0" in url:
-            return _make_resp(200, text=mosaic_html)
-        return _make_resp(403, text="blocked")
-
-    monkeypatch.setattr(ind, "fetch", fake_ind_fetch)
-    monkeypatch.setattr(
-        ind.parser,
-        "parse",
-        lambda html, url="": JobPosting(
-            id=f"indeed:{url.split('vjk=')[1]}",
-            source="indeed",
-            original_id=url.split("vjk=")[1],
-            url=url,
-            title="Mosaic Dev",
-            company_name="Co",
-            expired_date=exp_15d,
-        ),
-    )
-    jobs = list(ind.crawl(query="python", max_pages=3, on_page_start=lambda p: None))
-    assert [j.original_id for j in jobs] == ["mk1"]

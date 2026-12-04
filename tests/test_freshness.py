@@ -157,7 +157,7 @@ def test_job_freshness_filter_no_expired_date_falls_back_to_posted_date():
     now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
     fresh_job = JobPosting(
         id="test:1g",
-        source="indeed",
+        source="topdev",
         original_id="1g",
         url="https://example.com/1g",
         title="AI Engineer",
@@ -172,7 +172,7 @@ def test_job_freshness_filter_no_expired_date_falls_back_to_posted_date():
 
     unparseable_exp_job = JobPosting(
         id="test:1h",
-        source="indeed",
+        source="topdev",
         original_id="1h",
         url="https://example.com/1h",
         title="AI Engineer",
@@ -192,7 +192,7 @@ def test_crawler_logger_includes_location(tmp_path):
     logger = CrawlerLogger("loctest", logs_dir=tmp_path)
     job_with_loc = JobPosting(
         id="loctest:1",
-        source="topcv",
+        source="joboko",
         original_id="1",
         url="https://example.com/1",
         title="Backend Dev",
@@ -203,7 +203,7 @@ def test_crawler_logger_includes_location(tmp_path):
 
     job_no_loc = JobPosting(
         id="loctest:2",
-        source="topcv",
+        source="joboko",
         original_id="2",
         url="https://example.com/2",
         title="Frontend Dev",
@@ -218,12 +218,9 @@ def test_crawler_logger_includes_location(tmp_path):
     assert '| url=https://example.com/2 | location="N/A"' in lines[1]
 
 
-def test_five_crawlers_wire_freshness_filter(monkeypatch):
+def test_active_crawlers_wire_freshness_filter(monkeypatch):
     from unittest.mock import MagicMock
     from crawler.crawlers.topdev import TopDevCrawler
-    from crawler.crawlers.job123 import OneTwoThreeJobCrawler
-    from crawler.crawlers.jobsgo import JobsGOCrawler
-    from crawler.crawlers.vieclam24h import Vieclam24hCrawler
     from crawler.crawlers.ybox import YboxCrawler
 
     now = datetime.now(timezone.utc)
@@ -259,38 +256,7 @@ def test_five_crawlers_wire_freshness_filter(monkeypatch):
     td_jobs = list(td.crawl(max_pages=1, max_age_days=30, close_within_days=7))
     assert [j.original_id for j in td_jobs] == ["1"]
 
-    # 2. 123job, 3. JobsGO, 4. Vieclam24h (JSON-LD HTML responses)
-    for cls, src, urls, make_html in [
-        (
-            OneTwoThreeJobCrawler,
-            "123job",
-            ["https://123job.vn/viec-lam/a-111", "https://123job.vn/viec-lam/b-222"],
-            lambda exp, title: f'<script type="application/ld+json">{{"@type":"JobPosting","title":"{title}","hiringOrganization":{{"name":"Co"}},"validThrough":"{exp}"}}</script>',
-        ),
-        (
-            JobsGOCrawler,
-            "jobsgo",
-            ["https://jobsgo.vn/viec-lam/a-111.html", "https://jobsgo.vn/viec-lam/b-222.html"],
-            lambda exp, title: f'<script type="application/ld+json">{{"@type":"JobPosting","title":"{title}","hiringOrganization":{{"name":"Co"}},"validThrough":"{exp}"}}</script>',
-        ),
-        (
-            Vieclam24hCrawler,
-            "vieclam24h",
-            ["https://vieclam24h.vn/it/a-id111.html", "https://vieclam24h.vn/it/b-id222.html"],
-            lambda exp, title: f'<script type="application/ld+json">{{"@type":"JobPosting","title":"{title}","hiringOrganization":{{"name":"Co"}},"validThrough":"{exp}"}}</script>',
-        ),
-    ]:
-        c = cls(delay_min=0.0, delay_max=0.0)
-        monkeypatch.setattr(c, "sleep", lambda: None)
-        monkeypatch.setattr(c, "get_job_urls", lambda _u=urls, **kw: iter(_u))
-        r1 = MagicMock(status_code=200, text=make_html(active_exp, "Active"))
-        r2 = MagicMock(status_code=200, text=make_html(too_far_exp, "Far"))
-        monkeypatch.setattr(c, "fetch", lambda url, _u=urls, _r1=r1, _r2=r2, **kw: _r1 if url == _u[0] else _r2)
-        jobs = list(c.crawl(max_pages=1, max_age_days=30, close_within_days=7))
-        assert len(jobs) == 1, f"{src} should filter out job closing outside +7d window"
-        assert jobs[0].title == "Active"
-
-    # 5. Ybox
+    # 2. Ybox
     yb = YboxCrawler(delay_min=0.0, delay_max=0.0)
     monkeypatch.setattr(yb, "sleep", lambda: None)
     edges = [
@@ -392,7 +358,7 @@ def test_job_freshness_filter_expired_deadline():
     now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
     job = JobPosting(
         id="test:2",
-        source="timviec365",
+        source="devwork",
         original_id="2",
         url="https://example.com/2",
         title="DevOps Engineer",
@@ -410,7 +376,7 @@ def test_job_freshness_filter_outdated_posted_date():
     now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
     job = JobPosting(
         id="test:3",
-        source="indeed",
+        source="aniday",
         original_id="3",
         url="https://example.com/3",
         title="AI Engineer",
@@ -428,7 +394,7 @@ def test_job_freshness_filter_closed_flag():
     now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
     job = JobPosting(
         id="test:4",
-        source="itviec",
+        source="topdev",
         original_id="4",
         url="https://example.com/4",
         title="Backend Developer",
@@ -486,7 +452,7 @@ def test_job_freshness_filter_keeps_future_remaining_time_jobs_active():
     for phrase in ("Còn 15 ngày", "Còn 35 ngày để ứng tuyển", "10 days left"):
         job = JobPosting(
             id=f"test:rem-{phrase}",
-            source="topcv",
+            source="job3s",
             original_id=phrase,
             url="https://example.com/rem",
             title="Backend Engineer",

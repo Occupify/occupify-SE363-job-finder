@@ -971,7 +971,7 @@ def test_t4_03b_defect_qa_03_flush_failure_checkpoints_failed_and_continues_plat
             return len(saved_jobs)
 
         def count_by_source(self) -> Dict[str, int]:
-            return {"itviec": len(saved_jobs)}
+            return {"topdev": len(saved_jobs)}
 
         def count_by_role(self) -> Dict[str, int]:
             return {}
@@ -1023,7 +1023,7 @@ def test_t4_03b_defect_qa_03_flush_failure_checkpoints_failed_and_continues_plat
         source_name = "vietnamworks"
 
     class _Platform2Crawler(_YieldOneCrawler):
-        source_name = "itviec"
+        source_name = "topdev"
 
     class _EmptyCrawler:
         last_latency_ms = 0.0
@@ -1051,19 +1051,16 @@ def test_t4_03b_defect_qa_03_flush_failure_checkpoints_failed_and_continues_plat
     monkeypatch.setattr(rc, "StateManager", lambda: real_sm_cls(state_file=state_file))
 
     monkeypatch.setattr(rc, "VietnamWorksCrawler", _Platform1Crawler)
-    monkeypatch.setattr(rc, "ITviecCrawler", _Platform2Crawler)
+    monkeypatch.setattr(rc, "TopDevCrawler", _Platform2Crawler)
     for attr in (
-        "CareerLinkCrawler",
-        "TimViec365Crawler",
-        "IndeedCrawler",
-        "TopCVCrawler",
-        "TopDevCrawler",
-        "GlintsCrawler",
         "CareerVietCrawler",
-        "JobsGOCrawler",
-        "Vieclam24hCrawler",
-        "OneTwoThreeJobCrawler",
+        "GlintsCrawler",
+        "CareerLinkCrawler",
         "YboxCrawler",
+        "Job3sCrawler",
+        "JobokoCrawler",
+        "DevworkCrawler",
+        "AnidayCrawler",
     ):
         monkeypatch.setattr(rc, attr, _EmptyCrawler)
 
@@ -1075,8 +1072,8 @@ def test_t4_03b_defect_qa_03_flush_failure_checkpoints_failed_and_continues_plat
     assert sm_after.state["vietnamworks"]["status"] == "failed"
 
     # Platform 2 STILL executed and persisted cleanly
-    assert saved_jobs == ["qa_p1_itviec_1"]
-    assert sm_after.state["itviec"]["status"] == "completed"
+    assert saved_jobs == ["qa_p1_topdev_1"]
+    assert sm_after.state["topdev"]["status"] == "completed"
 
 
 def test_t4_03c_cv_download_strips_crlf_and_tracks_gateway_headers_and_api_outage_503(
@@ -1896,7 +1893,7 @@ def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monke
     try:
         rec_job = _make_job_dict(
             seeded_job_ids[0],
-            source="itviec",
+            source="topdev",
             title="QA Summary Recruiting Python",
             locations="Hồ Chí Minh",
             is_closed=0,
@@ -1908,7 +1905,7 @@ def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monke
 
         exp_job = _make_job_dict(
             seeded_job_ids[1],
-            source="topcv",
+            source="joboko",
             title="QA Summary Expired Java",
             locations="Hà Nội",
             is_closed=1,
@@ -1961,7 +1958,7 @@ def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monke
         s_all = r_all.json()
         assert set(s_all.keys()) == expected_top_keys
         assert s_all["status_filter"] == "ALL"
-        assert len(s_all["by_platform"]) >= 13
+        assert len(s_all["by_platform"]) >= 10
         assert len(s_all["by_location"]) == 9
         assert s_all["overview"]["total_jobs"] == db_total
         assert s_all["overview"]["recruiting_jobs"] == db_recruiting
@@ -1977,7 +1974,7 @@ def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monke
         s_rec = r_rec.json()
         assert set(s_rec.keys()) == expected_top_keys
         assert s_rec["status_filter"] == "RECRUITING"
-        assert len(s_rec["by_platform"]) >= 13
+        assert len(s_rec["by_platform"]) >= 10
         assert len(s_rec["by_location"]) == 9
         assert s_rec["overview"]["recruiting_jobs"] == db_recruiting
         assert sum(item["total"] for item in s_rec["by_platform"]) == db_recruiting
@@ -1991,7 +1988,7 @@ def test_h_t2_03_live_crawl_summary_schema_and_status_counts(live_storage, monke
         s_exp = r_exp.json()
         assert set(s_exp.keys()) == expected_top_keys
         assert s_exp["status_filter"] == "EXPIRED"
-        assert len(s_exp["by_platform"]) >= 13
+        assert len(s_exp["by_platform"]) >= 10
         assert len(s_exp["by_location"]) == 9
         assert s_exp["overview"]["expired_jobs"] == db_expired
         assert sum(item["total"] for item in s_exp["by_platform"]) == db_expired

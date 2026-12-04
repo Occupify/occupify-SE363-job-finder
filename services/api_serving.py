@@ -267,18 +267,15 @@ class JobLevelFilter(str, Enum):
 class JobPlatformFilter(str, Enum):
     ALL = "all"
     VIETNAMWORKS = "vietnamworks"
-    ITVIEC = "itviec"
-    TOPCV = "topcv"
     TOPDEV = "topdev"
-    CAREERLINK = "careerlink"
-    TIMVIEC365 = "timviec365"
-    INDEED = "indeed"
-    GLINTS = "glints"
     CAREERVIET = "careerviet"
-    JOBSGO = "jobsgo"
-    VIECLAM24H = "vieclam24h"
-    JOB123 = "123job"
+    GLINTS = "glints"
+    CAREERLINK = "careerlink"
     YBOX = "ybox"
+    JOB3S = "job3s"
+    JOBOKO = "joboko"
+    DEVWORK = "devwork"
+    ANIDAY = "aniday"
 
     @classmethod
     def _missing_(cls, value: object):
@@ -410,7 +407,7 @@ class JobSearchRequest(BaseModel):
 
 class JobMatchItem(BaseModel):
     job_id: str
-    platform: Optional[str] = Field(None, description="Source recruitment platform (e.g. itviec, topcv, vietnamworks)")
+    platform: Optional[str] = Field(None, description="Source recruitment platform (e.g. vietnamworks, topdev, job3s)")
     url: str = Field("", description="Direct link to the job posting")
     title: str
     company: str

@@ -38,22 +38,20 @@ from crawler.config import (
     DEFAULT_MAX_SAFETY_PAGES,
     EXPIRED_RETENTION_DAYS,
     CRAWLER_SCHEDULE_TIME,
+    CRAWLER_DISABLED_PLATFORMS,
 )
 from crawler.crawlers import (
     BaseCrawler,
     VietnamWorksCrawler,
-    ITviecCrawler,
-    CareerLinkCrawler,
-    TimViec365Crawler,
-    IndeedCrawler,
-    TopCVCrawler,
     TopDevCrawler,
-    GlintsCrawler,
     CareerVietCrawler,
-    JobsGOCrawler,
-    Vieclam24hCrawler,
-    OneTwoThreeJobCrawler,
+    GlintsCrawler,
+    CareerLinkCrawler,
     YboxCrawler,
+    Job3sCrawler,
+    JobokoCrawler,
+    DevworkCrawler,
+    AnidayCrawler,
 )
 from crawler.storage.state_manager import StateManager
 from crawler.storage.redis_dedup import RedisDeduplicator
@@ -229,22 +227,23 @@ def handle_crawl(args, stop_event: Optional[threading.Event] = None):
 
     sources_map = {
         "vietnamworks": VietnamWorksCrawler,
-        "itviec": ITviecCrawler,
-        "careerlink": CareerLinkCrawler,
-        "timviec365": TimViec365Crawler,
-        "indeed": IndeedCrawler,
-        "topcv": TopCVCrawler,
         "topdev": TopDevCrawler,
-        "glints": GlintsCrawler,
         "careerviet": CareerVietCrawler,
-        "jobsgo": JobsGOCrawler,
-        "vieclam24h": Vieclam24hCrawler,
-        "123job": OneTwoThreeJobCrawler,
+        "glints": GlintsCrawler,
+        "careerlink": CareerLinkCrawler,
         "ybox": YboxCrawler,
+        "job3s": Job3sCrawler,
+        "joboko": JobokoCrawler,
+        "devwork": DevworkCrawler,
+        "aniday": AnidayCrawler,
     }
 
     if args.source == "all":
-        targets = list(sources_map.keys())
+        disabled = CRAWLER_DISABLED_PLATFORMS
+        targets = [p for p in sources_map.keys() if p not in disabled]
+        skipped = [p for p in sources_map.keys() if p in disabled]
+        if skipped:
+            console.print(f"[yellow]Skipping disabled platforms (CRAWLER_DISABLED_PLATFORMS):[/yellow] {', '.join(skipped)}")
     else:
         if args.source not in sources_map:
             console.print(f"[bold red]Unknown source:[/bold red] {args.source}")
@@ -325,8 +324,6 @@ def handle_crawl(args, stop_event: Optional[threading.Event] = None):
                     "close_within_days": getattr(args, "close_within_days", None),
                     "max_safety_pages": getattr(args, "max_safety_pages", DEFAULT_MAX_SAFETY_PAGES),
                 }
-                if src_name in ["indeed", "itviec", "topcv"] and args.role:
-                    crawl_kwargs["domain"] = args.role
 
                 batch_buffer = []
                 batch_size = 32
@@ -526,18 +523,15 @@ def main():
         choices=[
             "all",
             "vietnamworks",
-            "itviec",
-            "careerlink",
-            "timviec365",
-            "indeed",
-            "topcv",
             "topdev",
-            "glints",
             "careerviet",
-            "jobsgo",
-            "vieclam24h",
-            "123job",
+            "glints",
+            "careerlink",
             "ybox",
+            "job3s",
+            "joboko",
+            "devwork",
+            "aniday",
         ],
         help="Platform to crawl",
     )
@@ -571,7 +565,7 @@ def main():
     crawl_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
 
     # Subcommand: metrics
-    metrics_parser = subparsers.add_parser("metrics", help="Show crawling strategy performance leaderboard across all 13 platforms")
+    metrics_parser = subparsers.add_parser("metrics", help="Show crawling strategy performance leaderboard across all 10 Vietnam platforms")
     metrics_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
 
     # Subcommand: stats

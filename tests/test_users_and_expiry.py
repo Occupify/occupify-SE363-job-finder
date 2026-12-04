@@ -139,7 +139,7 @@ class TestFreshnessFilterDefaults:
         for delta in (15, 30):
             job = JobPosting(
                 id=f"j:{delta}",
-                source="topcv",
+                source="topdev",
                 original_id=str(delta),
                 url=f"https://example.com/{delta}",
                 title="Backend Engineer",
@@ -155,7 +155,7 @@ class TestFreshnessFilterDefaults:
         now = datetime(2026, 10, 11, 12, 0, 0, tzinfo=timezone.utc)
         job = JobPosting(
             id="j:10d",
-            source="topcv",
+            source="topdev",
             original_id="10d",
             url="https://example.com/10d",
             title="Backend Engineer",
@@ -854,24 +854,21 @@ class TestUserAndCVMetadataStorage:
 # ---------------------------------------------------------------------------
 
 class TestCoerceVectorAndCrawlSummaryUnit:
-    def test_configured_platforms_has_13_expected_sources(self):
+    def test_configured_platforms_has_10_expected_sources(self):
         expected = (
             "vietnamworks",
-            "itviec",
-            "topcv",
             "topdev",
-            "careerlink",
-            "timviec365",
-            "indeed",
-            "glints",
             "careerviet",
-            "jobsgo",
-            "vieclam24h",
-            "123job",
+            "glints",
+            "careerlink",
             "ybox",
+            "job3s",
+            "joboko",
+            "devwork",
+            "aniday",
         )
         assert CONFIGURED_PLATFORMS == expected
-        assert len(CONFIGURED_PLATFORMS) == 13
+        assert len(CONFIGURED_PLATFORMS) == 10
 
     def test_coerce_vector_valid_and_edge_cases(self):
         import numpy as np
@@ -954,7 +951,7 @@ class TestCoerceVectorAndCrawlSummaryUnit:
         assert ov["total_jobs"] == 0
         assert ov["embedding_coverage_pct"] == 0.0
         assert ov["active_platforms"] == 0
-        assert ov["configured_platforms"] == 13
+        assert ov["configured_platforms"] == 10
 
         assert summary["freshness"]["earliest_crawled_at"] is None
         assert summary["freshness"]["latest_crawled_at"] is None
@@ -973,7 +970,7 @@ class TestCoerceVectorAndCrawlSummaryUnit:
         ):
             assert summary["data_completeness"][field] == {"count": 0, "pct": 0.0}
 
-        assert len(summary["by_platform"]) == 13
+        assert len(summary["by_platform"]) == 10
         assert {p["platform"] for p in summary["by_platform"]} == set(CONFIGURED_PLATFORMS)
         assert all(p["total"] == 0 and p["latest_crawled_at"] is None for p in summary["by_platform"])
         assert [loc["value"] for loc in summary["by_location"]] == list(CANONICAL_LOCATIONS)

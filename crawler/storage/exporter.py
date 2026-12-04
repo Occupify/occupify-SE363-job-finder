@@ -50,7 +50,7 @@ class DataExporter:
     def export_to_multisheet_excel(db_path: Path | str, output_file: Path | str) -> Dict[str, int]:
         """
         Exports jobs from SQLite into a multi-sheet Excel file (.xlsx)
-        with distinct sheets corresponding to VietnamWorks, ITviec, CareerLink, TimViec365, and Indeed.
+        with distinct sheets corresponding to the 10 active Vietnam job platforms.
         """
         path = Path(output_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,11 +58,15 @@ class DataExporter:
         db = SQLiteStorage(db_path)
         source_mapping = {
             "vietnamworks": "VietnamWorks",
-            "itviec": "ITviec",
+            "topdev": "TopDev",
+            "careerviet": "CareerViet",
+            "glints": "Glints",
             "careerlink": "CareerLink",
-            "timviec365": "TimViec365",
-            "indeed": "Indeed",
-            "topcv": "TopCV",
+            "ybox": "Ybox",
+            "job3s": "Job3s",
+            "joboko": "Joboko",
+            "devwork": "Devwork",
+            "aniday": "Aniday",
         }
 
         columns = [
@@ -110,10 +114,6 @@ class DataExporter:
                     (source_key,),
                 )
                 rows = cursor.fetchall()
-
-                # If TopCV has 0 rows, skip sheet to keep focus on the 5 target portals
-                if source_key == "topcv" and len(rows) == 0:
-                    continue
 
                 ws = wb.create_sheet(title=sheet_title)
                 ws.views.sheetView[0].showGridLines = True

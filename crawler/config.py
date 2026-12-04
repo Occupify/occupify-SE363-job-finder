@@ -21,6 +21,11 @@ DEFAULT_HITS_PER_PAGE = 50
 DEFAULT_MAX_SAFETY_PAGES = int(os.getenv("CRAWLER_MAX_SAFETY_PAGES", "500"))
 EXPIRED_RETENTION_DAYS = int(os.getenv("EXPIRED_RETENTION_DAYS", "30"))
 CRAWLER_SCHEDULE_TIME = os.getenv("CRAWLER_SCHEDULE_TIME", "01:00")
+CRAWLER_DISABLED_PLATFORMS = {
+    p.strip().lower()
+    for p in os.getenv("CRAWLER_DISABLED_PLATFORMS", "").split(",")
+    if p.strip()
+}
 
 # Modern desktop User-Agents pool for rotation
 USER_AGENTS_POOL = [
@@ -34,7 +39,7 @@ USER_AGENTS_POOL = [
 # TLS impersonation profiles supported by curl_cffi
 IMPERSONATE_PROFILES = ["chrome124", "chrome120", "safari17_0", "edge101"]
 
-# Per-platform pacing & anti-bot policies
+# Per-platform pacing & anti-bot policies (10 active Vietnam platforms)
 DOMAIN_CRAWL_POLICIES = {
     "vietnamworks": {
         "delay_min": 1.0,
@@ -46,60 +51,45 @@ DOMAIN_CRAWL_POLICIES = {
         "delay_max": 2.0,
         "cooldown_on_block": 25.0,
     },
-    "careerlink": {
+    "careerviet": {
         "delay_min": 2.0,
-        "delay_max": 4.0,
+        "delay_max": 3.5,
         "cooldown_on_block": 30.0,
-    },
-    "timviec365": {
-        "delay_min": 2.5,
-        "delay_max": 4.5,
-        "cooldown_on_block": 35.0,
     },
     "glints": {
         "delay_min": 1.5,
         "delay_max": 2.5,
         "cooldown_on_block": 25.0,
     },
-    "123job": {
-        "delay_min": 1.5,
-        "delay_max": 2.5,
-        "cooldown_on_block": 25.0,
+    "careerlink": {
+        "delay_min": 2.0,
+        "delay_max": 4.0,
+        "cooldown_on_block": 30.0,
     },
     "ybox": {
         "delay_min": 1.5,
         "delay_max": 2.5,
         "cooldown_on_block": 25.0,
     },
-    "itviec": {
-        "delay_min": 1.8,
-        "delay_max": 3.2,
+    "job3s": {
+        "delay_min": 1.5,
+        "delay_max": 3.0,
         "cooldown_on_block": 30.0,
     },
-    "topcv": {
-        "delay_min": 2.5,
-        "delay_max": 4.5,
-        "cooldown_on_block": 40.0,
-    },
-    "jobsgo": {
-        "delay_min": 2.5,
-        "delay_max": 4.0,
-        "cooldown_on_block": 35.0,
-    },
-    "vieclam24h": {
-        "delay_min": 3.0,
-        "delay_max": 5.0,
-        "cooldown_on_block": 40.0,
-    },
-    "careerviet": {
-        "delay_min": 2.0,
-        "delay_max": 3.5,
+    "joboko": {
+        "delay_min": 1.5,
+        "delay_max": 3.0,
         "cooldown_on_block": 30.0,
     },
-    "indeed": {
-        "delay_min": 3.0,
-        "delay_max": 5.5,
-        "cooldown_on_block": 45.0,
+    "devwork": {
+        "delay_min": 1.5,
+        "delay_max": 3.0,
+        "cooldown_on_block": 30.0,
+    },
+    "aniday": {
+        "delay_min": 1.5,
+        "delay_max": 3.0,
+        "cooldown_on_block": 30.0,
     },
 }
 

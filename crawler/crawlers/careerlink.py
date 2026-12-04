@@ -6,7 +6,7 @@ from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
-from crawler.parsers.careerlink import CareerLinkParser
+from crawler.parsers.careerlink import CareerLinkParser, is_robot_challenge
 from crawler.storage.redis_dedup import RedisDeduplicator
 
 logger = logging.getLogger(__name__)
@@ -14,12 +14,14 @@ logger = logging.getLogger(__name__)
 
 class CareerLinkCrawler(BaseCrawler):
     BASE_URL = "https://www.careerlink.vn"
+    ALLOWED_HOSTS = {"careerlink.vn", "www.careerlink.vn"}
     # Category 19: CNTT - Phần mềm (Software / IT)
     IT_CATEGORY_PATH = "/viec-lam/cntt-phan-mem/19"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
         kwargs.setdefault("domain_name", "careerlink")
-        super().__init__(**kwargs)
+        kwargs.setdefault("impersonate", "chrome124")
+        super().__init__(redis_dedup=redis_dedup, **kwargs)
         self.parser = CareerLinkParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()
         self.current_page = 1
@@ -74,6 +76,12 @@ class CareerLinkCrawler(BaseCrawler):
                 logger.error(f"Failed to fetch CareerLink list page {page} ({list_url})")
                 break
 
+            if is_robot_challenge(resp.text):
+                logger.warning(
+                    f"[CareerLink] Robot/CAPTCHA challenge page detected on list page {page} ({list_url}); halting crawl cleanly."
+                )
+                break
+
             soup = BeautifulSoup(resp.text, "html.parser")
 
             # Extract job links
@@ -111,13 +119,30 @@ class CareerLinkCrawler(BaseCrawler):
                 if existing_ids and composite_id in existing_ids:
                     continue
 
+                if not self.is_allowed_url(job_url, self.ALLOWED_HOSTS):
+                    logger.warning(
+                        "[CareerLink] Skipping off-origin or non-HTTP(S) detail URL: %s",
+                        job_url,
+                    )
+                    continue
+
                 self.sleep()
                 detail_resp = self.fetch(job_url)
                 if not detail_resp or detail_resp.status_code != 200:
                     logger.warning(f"Failed to fetch detail for {job_url}")
                     continue
 
-                posting = self.parser.parse(detail_resp.text, url=job_url)
+                if is_robot_challenge(detail_resp.text):
+                    logger.warning(
+                        f"[CareerLink] Robot/CAPTCHA challenge page detected on detail {job_url}; halting crawl cleanly."
+                    )
+                    return
+
+                try:
+                    posting = self.parser.parse(detail_resp.text, url=job_url)
+                except Exception as e:
+                    logger.warning(f"[CareerLink] Failed to parse detail {job_url}: {e}")
+                    continue
                 if not posting:
                     continue
 

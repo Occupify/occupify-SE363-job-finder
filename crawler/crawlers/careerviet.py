@@ -25,6 +25,18 @@ class CareerVietCrawler(BaseCrawler):
         self.redis_dedup = redis_dedup or RedisDeduplicator()
         self.current_page = 1
 
+    def _build_page_url(self, page: int, query: Optional[str] = None) -> str:
+        """Build CareerViet path-based pagination URL (page 1 has no -trang- suffix)."""
+        if query:
+            q_enc = urllib.parse.quote(query.strip())
+            if page <= 1:
+                return f"{self.BASE_URL}/viec-lam/{q_enc}-k-vi.html"
+            return f"{self.BASE_URL}/viec-lam/{q_enc}-k-trang-{page}-vi.html"
+        if page <= 1:
+            return f"{self.BASE_URL}{self.IT_PATH}"
+        paginated_path = self.IT_PATH.replace("-vi.html", f"-trang-{page}-vi.html")
+        return f"{self.BASE_URL}{paginated_path}"
+
     def crawl(
         self,
         limit: Optional[int] = None,
@@ -63,11 +75,7 @@ class CareerVietCrawler(BaseCrawler):
             if on_page_start:
                 on_page_start(page)
 
-            if query:
-                q_enc = urllib.parse.quote(query)
-                url = f"{self.BASE_URL}/viec-lam/{q_enc}-k-vi.html?page={page}"
-            else:
-                url = f"{self.BASE_URL}{self.IT_PATH}?page={page}"
+            url = self._build_page_url(page=page, query=query)
 
             resp = self.fetch(url)
             if not resp or resp.status_code != 200:
@@ -84,7 +92,11 @@ class CareerVietCrawler(BaseCrawler):
 
             new_items_on_page = 0
             for item in items:
-                posting = self.parser.parse(item)
+                try:
+                    posting = self.parser.parse(item)
+                except Exception as e:
+                    logger.warning(f"[CareerViet] Failed to parse job item on page {page}: {e}")
+                    continue
                 if not posting:
                     continue
 

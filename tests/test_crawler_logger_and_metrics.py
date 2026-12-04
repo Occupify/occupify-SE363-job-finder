@@ -7,9 +7,6 @@ from crawler.models.job import JobPosting, SalaryInfo
 from crawler.parsers.topdev import TopDevParser
 from crawler.parsers.glints import GlintsParser
 from crawler.parsers.careerviet import CareerVietParser
-from crawler.parsers.jobsgo import JobsGOParser
-from crawler.parsers.vieclam24h import Vieclam24hParser
-from crawler.parsers.job123 import OneTwoThreeJobParser
 from crawler.parsers.ybox import YboxParser
 
 
@@ -18,7 +15,7 @@ def test_crawler_logger_and_metrics_roundtrip(tmp_path):
     logger = CrawlerLogger("testcrawler", logs_dir=tmp_path)
     job = JobPosting(
         id="testcrawler:9999",
-        source="topcv",
+        source="topdev",
         original_id="9999",
         url="https://example.com/job/9999",
         title="Senior Python Backend Developer",
@@ -138,87 +135,6 @@ def test_careerviet_parser():
     assert job.job_level == "Middle"
     assert job.role_category == "devops_cloud"
     assert "Kubernetes" in job.description_text
-
-
-def test_jobsgo_parser():
-    parser = JobsGOParser()
-    html = """
-    <html>
-        <head>
-            <script type="application/ld+json">
-            {
-                "@type": "JobPosting",
-                "title": "Senior AI / Machine Learning Engineer",
-                "hiringOrganization": {"@type": "Organization", "name": "AI Innovations"},
-                "baseSalary": {"currency": "USD", "minValue": 3000, "maxValue": 5000},
-                "description": "Develop and deploy LLMs."
-            }
-            </script>
-        </head>
-    </html>
-    """
-    job = parser.parse(html, url="https://jobsgo.vn/viec-lam/ai-ml-engineer-123456.html")
-    assert job is not None
-    assert job.source == "jobsgo"
-    assert job.title == "Senior AI / Machine Learning Engineer"
-    assert job.company_name == "AI Innovations"
-    assert job.job_level == "Senior"
-    assert job.role_category == "ai"
-    assert job.salary.min_value == 3000
-    assert job.salary.max_value == 5000
-
-
-def test_vieclam24h_parser():
-    parser = Vieclam24hParser()
-    html = """
-    <html>
-        <head>
-            <script type="application/ld+json">
-            {
-                "@type": "JobPosting",
-                "title": "Fresher Backend Golang Developer",
-                "hiringOrganization": {"@type": "Organization", "name": "GoTech VN"},
-                "baseSalary": {"currency": "VND", "value": {"minValue": 8000000, "maxValue": 12000000}},
-                "description": "Learn and build microservices with Golang."
-            }
-            </script>
-        </head>
-    </html>
-    """
-    job = parser.parse(html, url="https://vieclam24h.vn/it/fresher-golang-id998877.html")
-    assert job is not None
-    assert job.source == "vieclam24h"
-    assert job.title == "Fresher Backend Golang Developer"
-    assert job.company_name == "GoTech VN"
-    assert job.job_level == "Fresher"
-    assert job.role_category == "software"
-    assert job.salary.min_value == 8000000
-
-
-def test_123job_parser():
-    parser = OneTwoThreeJobParser()
-    html = """
-    <html>
-        <head>
-            <script type="application/ld+json">
-            {
-                "@type": "JobPosting",
-                "title": "Lead IT Project Manager",
-                "hiringOrganization": {"@type": "Organization", "name": "Enterprise IT"},
-                "baseSalary": {"currency": "VND", "value": {"minValue": 35000000, "maxValue": 50000000}},
-                "description": "Manage agile delivery teams."
-            }
-            </script>
-        </head>
-    </html>
-    """
-    job = parser.parse(html, url="https://123job.vn/viec-lam/lead-it-pm-k9988zz")
-    assert job is not None
-    assert job.source == "123job"
-    assert job.title == "Lead IT Project Manager"
-    assert job.company_name == "Enterprise IT"
-    assert job.job_level == "Senior"
-    assert job.role_category == "project"
 
 
 def test_ybox_parser():

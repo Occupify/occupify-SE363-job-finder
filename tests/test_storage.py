@@ -27,7 +27,7 @@ def test_jsonl_storage():
         storage = JSONLStorage(jsonl_path)
 
         job1 = create_sample_job("1", "vietnamworks")
-        job2 = create_sample_job("2", "itviec")
+        job2 = create_sample_job("2", "topdev")
 
         storage.append(job1)
         storage.append_batch([job2])
@@ -35,11 +35,11 @@ def test_jsonl_storage():
         loaded = storage.load_all()
         assert len(loaded) == 2
         assert loaded[0].id == "vietnamworks:1"
-        assert loaded[1].id == "itviec:2"
+        assert loaded[1].id == "topdev:2"
 
         ids = storage.get_existing_ids()
         assert "vietnamworks:1" in ids
-        assert "itviec:2" in ids
+        assert "topdev:2" in ids
 
 
 def test_sqlite_storage():
@@ -48,7 +48,7 @@ def test_sqlite_storage():
         storage = SQLiteStorage(db_path)
 
         job1 = create_sample_job("1", "vietnamworks")
-        job2 = create_sample_job("2", "topcv")
+        job2 = create_sample_job("2", "joboko")
 
         storage.save_job(job1)
         storage.save_batch([job2])
@@ -60,7 +60,7 @@ def test_sqlite_storage():
 
         counts = storage.count_by_source()
         assert counts.get("vietnamworks") == 1
-        assert counts.get("topcv") == 1
+        assert counts.get("joboko") == 1
 
         ids = storage.get_existing_ids()
         assert len(ids) == 2
@@ -72,10 +72,10 @@ def test_exporter():
         csv_path = Path(tmpdir) / "out.csv"
 
         storage = SQLiteStorage(db_path)
-        storage.save_job(create_sample_job("1", "itviec"))
+        storage.save_job(create_sample_job("1", "topdev"))
 
         count = DataExporter.export_from_db_to_csv(db_path, csv_path)
         assert count == 1
         assert csv_path.exists()
         content = csv_path.read_text(encoding="utf-8-sig")
-        assert "itviec:1" in content
+        assert "topdev:1" in content

@@ -15,7 +15,7 @@ from services.storage import (
 def create_test_job(job_id: str = "1") -> JobPosting:
     return JobPosting(
         id=f"test:{job_id}",
-        source="itviec",
+        source="topdev",
         original_id=job_id,
         url=f"https://example.com/{job_id}",
         title="Senior Python Backend Developer",
@@ -134,7 +134,7 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
         top_k=5,
         level="Senior",
         locations=["Hồ Chí Minh"],
-        platforms=["itviec", "topcv"],
+        platforms=["topdev", "joboko"],
         strict_filters=True,
     )
     assert res_strict == []
@@ -155,8 +155,8 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
     assert "min_salary" not in sql_strict
     assert params_strict["level_pattern"] == "%Senior%"
     assert params_strict["loc_pattern_0"] == "%Hồ Chí Minh%"
-    assert params_strict["plat_pattern_0"] == "%itviec%"
-    assert params_strict["plat_pattern_1"] == "%topcv%"
+    assert params_strict["plat_pattern_0"] == "%topdev%"
+    assert params_strict["plat_pattern_1"] == "%joboko%"
 
     # 1b. Multi-choice level + locations + platforms use exact LIKE OR groups with zero synonym expansion
     executed_queries.clear()
@@ -165,7 +165,7 @@ def test_pgvector_query_knn_cosine_filters_and_strict_unit(monkeypatch):
         top_k=5,
         level=["Middle", "Senior"],
         locations=["Ho Chi Minh", "Ha Noi"],
-        platforms=["vietnamworks", "itviec"],
+        platforms=["vietnamworks", "topdev"],
         strict_filters=True,
     )
     assert len(executed_queries) == 1
@@ -306,8 +306,8 @@ def test_pgvector_query_knn_cosine_default_strict_and_all_platforms_unit(monkeyp
     assert "job_level LIKE %(level_pattern)s" in executed_queries[0][0]
     assert executed_queries[0][1]["level_pattern"] == "%Entry%"
 
-    # 2. platforms=['all'] and platforms=['all', 'itviec'] omit source LIKE clause completely
-    for all_plat in (["all"], ["ALL"], "all", ["all", "itviec"]):
+    # 2. platforms=['all'] and platforms=['all', 'topdev'] omit source LIKE clause completely
+    for all_plat in (["all"], ["ALL"], "all", ["all", "topdev"]):
         executed_queries.clear()
         storage.query_knn_cosine(
             query_vector=[0.1] * 4,
@@ -324,7 +324,7 @@ def test_pgvector_query_knn_cosine_default_strict_and_all_platforms_unit(monkeyp
     storage.query_knn_cosine(
         query_vector=[0.1] * 4,
         top_k=10,
-        platforms=["vietnamworks", "itviec", "topcv"],
+        platforms=["vietnamworks", "topdev", "joboko"],
     )
     assert len(executed_queries) == 1
     sql_multi_plat, params_multi_plat = executed_queries[0]
@@ -333,8 +333,8 @@ def test_pgvector_query_knn_cosine_default_strict_and_all_platforms_unit(monkeyp
         in sql_multi_plat
     )
     assert params_multi_plat["plat_pattern_0"] == "%vietnamworks%"
-    assert params_multi_plat["plat_pattern_1"] == "%itviec%"
-    assert params_multi_plat["plat_pattern_2"] == "%topcv%"
+    assert params_multi_plat["plat_pattern_1"] == "%topdev%"
+    assert params_multi_plat["plat_pattern_2"] == "%joboko%"
 
 
 def test_user_cv_profile_and_embedding_live_postgres_roundtrip():
@@ -497,7 +497,7 @@ def test_get_crawl_summary_live_postgres():
         (
             {
                 "id": job_ids[0],
-                "source": "itviec",
+                "source": "topdev",
                 "original_id": f"rec_{suffix}",
                 "url": f"https://example.com/rec/{suffix}",
                 "title": "Senior Backend Engineer",
@@ -526,7 +526,7 @@ def test_get_crawl_summary_live_postgres():
         (
             {
                 "id": job_ids[1],
-                "source": "topcv",
+                "source": "joboko",
                 "original_id": f"exp_{suffix}",
                 "url": f"https://example.com/exp/{suffix}",
                 "title": "Data Engineer",
@@ -612,12 +612,12 @@ def test_get_crawl_summary_live_postgres():
         assert ov["total_jobs"] == ov["recruiting_jobs"] + ov["expired_jobs"]
         assert ov["total_jobs"] == ov["embedded_jobs"] + ov["unembedded_jobs"]
         assert ov["unembedded_jobs"] >= 2
-        assert ov["configured_platforms"] == 13
+        assert ov["configured_platforms"] == 10
         assert 0.0 <= ov["embedding_coverage_pct"] <= 100.0
         assert rec_sum["overview"] == ov
         assert exp_sum["overview"] == ov
 
-        # All 13 configured platforms + extra DB source present and sorted by (-total, platform)
+        # All 10 configured platforms + extra DB source present and sorted by (-total, platform)
         plat_names = {p["platform"] for p in all_sum["by_platform"]}
         assert set(CONFIGURED_PLATFORMS).issubset(plat_names)
         assert extra_board in plat_names
