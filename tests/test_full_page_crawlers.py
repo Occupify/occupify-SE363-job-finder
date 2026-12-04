@@ -538,10 +538,10 @@ def test_handle_crawl_runs_maintenance_sequential_order_and_isolates_failure(mon
     # 1. Maintenance ran before platforms with configured retention days
     assert maintenance_calls == [("mark_expired_jobs",), ("prune_expired_jobs", 45)]
 
-    # 2. Strict sequential execution: vietnamworks started first and crashed, then topdev..aniday all ran strictly in order
+    # 2. Strict sequential execution: vietnamworks started first and crashed, then fast portals ran before topdev last
     assert execution_log[0] == "start:vietnamworks"
-    assert execution_log[1:3] == ["start:topdev", "end:topdev"]
-    assert execution_log[-2:] == ["start:aniday", "end:aniday"]
+    assert execution_log[1:3] == ["start:careerviet", "end:careerviet"]
+    assert execution_log[-2:] == ["start:topdev", "end:topdev"]
     # Partial batch from failing vietnamworks was flushed AND subsequent platforms saved
     flattened_saved = [jid for batch in saved_batches for jid in batch]
     assert "vietnamworks:1" in flattened_saved

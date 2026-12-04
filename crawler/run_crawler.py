@@ -36,6 +36,7 @@ from crawler.config import (
     DEFAULT_DELAY_MAX,
     DEFAULT_DB_PATH,
     DEFAULT_MAX_SAFETY_PAGES,
+    CRAWLER_MAX_PAGES_PER_PLATFORM,
     EXPIRED_RETENTION_DAYS,
     CRAWLER_SCHEDULE_TIME,
     CRAWLER_DISABLED_PLATFORMS,
@@ -227,15 +228,15 @@ def handle_crawl(args, stop_event: Optional[threading.Event] = None):
 
     sources_map = {
         "vietnamworks": VietnamWorksCrawler,
-        "topdev": TopDevCrawler,
         "careerviet": CareerVietCrawler,
         "glints": GlintsCrawler,
-        "careerlink": CareerLinkCrawler,
         "ybox": YboxCrawler,
-        "job3s": Job3sCrawler,
         "joboko": JobokoCrawler,
         "devwork": DevworkCrawler,
         "aniday": AnidayCrawler,
+        "careerlink": CareerLinkCrawler,
+        "job3s": Job3sCrawler,
+        "topdev": TopDevCrawler,
     }
 
     if args.source == "all":
@@ -312,11 +313,26 @@ def handle_crawl(args, stop_event: Optional[threading.Event] = None):
                 def make_page_callback(sname):
                     def on_page(page_num):
                         state_manager.save_checkpoint(sname, page_num, crawled_count=0, status="running")
+                        if page_num == 1 or page_num % 5 == 0:
+                            logger.info(
+                                "event=platform_crawl_progress run_id=%s entry_point=%s platform=%s page=%d new_jobs=%d",
+                                run_id,
+                                entry_point,
+                                sname,
+                                page_num,
+                                count,
+                            )
                     return on_page
+
+                effective_max_pages = (
+                    args.max_pages
+                    if getattr(args, "max_pages", None) is not None
+                    else CRAWLER_MAX_PAGES_PER_PLATFORM
+                )
 
                 crawl_kwargs = {
                     "limit": effective_limit,
-                    "max_pages": args.max_pages,
+                    "max_pages": effective_max_pages,
                     "start_page": start_page,
                     "existing_ids": existing_ids,
                     "on_page_start": make_page_callback(src_name),
@@ -358,6 +374,15 @@ def handle_crawl(args, stop_event: Optional[threading.Event] = None):
                         count += 1
                         total_new += 1
                         progress.advance(task, 1)
+                        if count % 25 == 0:
+                            logger.info(
+                                "event=platform_crawl_progress run_id=%s entry_point=%s platform=%s page=%d new_jobs=%d",
+                                run_id,
+                                entry_point,
+                                src_name,
+                                getattr(crawler, "current_page", start_page),
+                                count,
+                            )
 
                         if effective_limit and count >= effective_limit:
                             break

@@ -88,6 +88,10 @@ class TopDevCrawler(BaseCrawler):
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         count = 0
+        last_page: Optional[int] = None
+        page_new_count = 0
+        consecutive_empty_pages = 0
+        max_consecutive_empty_pages = 3
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://topdev.vn/",
@@ -98,6 +102,21 @@ class TopDevCrawler(BaseCrawler):
             on_page_start=on_page_start,
             max_safety_pages=max_safety_pages,
         ):
+            if self.current_page != last_page:
+                if last_page is not None:
+                    if page_new_count == 0:
+                        consecutive_empty_pages += 1
+                        if consecutive_empty_pages >= max_consecutive_empty_pages:
+                            logger.info(
+                                "[TopDev] %d consecutive pages yielded 0 new active jobs. Stopping.",
+                                max_consecutive_empty_pages,
+                            )
+                            break
+                    else:
+                        consecutive_empty_pages = 0
+                last_page = self.current_page
+                page_new_count = 0
+
             if limit and count >= limit:
                 break
             job_id = item.get("id")
@@ -132,4 +151,5 @@ class TopDevCrawler(BaseCrawler):
                 if self.redis_dedup and not self.redis_dedup.add_id(job.id):
                     continue
                 count += 1
+                page_new_count += 1
                 yield job

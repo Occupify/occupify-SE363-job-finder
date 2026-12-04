@@ -522,3 +522,25 @@ def test_ybox_parser_handles_null_single_post_page():
     parser = YboxParser()
     html = '<html><script>window.__INITIAL_STATE__ = {"SinglePostPage": null};</script></html>'
     assert parser.parse(html, url="https://ybox.vn/tuyen-dung/6b113f0bb7a5fa31ce56d156") is None
+
+
+def test_topdev_stops_early_after_3_consecutive_seen_pages(monkeypatch):
+    from crawler.crawlers.topdev import TopDevCrawler
+
+    td = TopDevCrawler(delay_min=0.0, delay_max=0.0)
+    monkeypatch.setattr(td, "sleep", lambda: None)
+    pages_fetched = []
+
+    def fake_fetch(url, **kw):
+        page = int(url.split("page=")[1].split("&")[0])
+        pages_fetched.append(page)
+        payload = {"data": [{"id": page * 100 + 1, "title": f"Old Job {page}"}]}
+        return SimpleNamespace(status_code=200, json=lambda _p=payload: _p, text="", headers={})
+
+    monkeypatch.setattr(td, "fetch", fake_fetch)
+    # Mark all jobs across pages 1..10 as already existing in DB
+    existing = {f"topdev:{p * 100 + 1}" for p in range(1, 11)}
+    jobs = list(td.crawl(max_pages=10, existing_ids=existing))
+    assert jobs == []
+    # Page 1, 2, 3 yield 0 new -> when page 4 starts, 3 consecutive empty pages triggers break
+    assert pages_fetched == [1, 2, 3, 4]
