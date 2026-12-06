@@ -108,6 +108,37 @@ def show_stats(db_storage: Any, redis_dedup: Optional[RedisDeduplicator] = None)
         console.print(f"[bold cyan]⚡ Redis Dedup Cache:[/bold cyan] {redis_dedup.count()} tracked job IDs\n")
 
 
+def rebuild_market_graph_from_args(args) -> bool:
+    """Rebuild vn_market_graph.json from the current crawled jobs database."""
+    from ml_training.graph.build_vn_market_graph import build_vn_market_graph
+
+    source = "sqlite" if getattr(args, "sqlite", None) else "postgres"
+    console.print(f"[bold cyan]🔄 Rebuilding VN Market GNN Graph from {source}...[/bold cyan]")
+    try:
+        payload = build_vn_market_graph(
+            source=source,
+            sqlite_path=getattr(args, "sqlite", None),
+            pg_config={
+                "host": args.pg_host,
+                "port": args.pg_port,
+                "dbname": args.pg_db,
+                "user": args.pg_user,
+                "password": args.pg_password,
+            },
+            active_only=not getattr(args, "include_closed", False),
+        )
+        console.print(
+            f"[bold green]✓ Market graph updated:[/bold green] "
+            f"{len(payload.get('nodes', []))} nodes, {len(payload.get('edges', []))} edges "
+            "(API will auto-reload on next request)."
+        )
+        return True
+    except Exception as e:
+        console.print(f"[bold red]❌ Failed to rebuild market graph: {e}[/bold red]")
+        logger.exception("Market graph rebuild failed")
+        return False
+
+
 def handle_crawl(args):
     setup_logger(args.verbose)
 
@@ -260,12 +291,27 @@ def handle_crawl(args):
     console.print(f"\n[bold green]🎉 Crawl finished! Total new jobs processed into database: {total_new}[/bold green]\n")
     show_stats(db_storage, redis_dedup)
 
+    # Rebuild VN Market GNN Graph after each crawl batch so /api/v1/market-graph reflects new jobs
+    if not args.skip_graph_rebuild and (total_new > 0 or args.force_graph_rebuild):
+        rebuild_market_graph_from_args(args)
+    elif args.skip_graph_rebuild:
+        console.print("[dim]Skipped market graph rebuild (--skip-graph-rebuild).[/dim]")
+    else:
+        console.print("[dim]No new jobs crawled; keeping existing market graph artifact.[/dim]")
+
     # Strategy comparison leaderboard
     try:
         from crawler.storage.crawler_metrics import CrawlerMetricsCollector
         CrawlerMetricsCollector().print_leaderboard()
     except Exception as e:
         logger.warning(f"Failed to display metrics leaderboard: {e}")
+
+
+def handle_rebuild_graph(args):
+    setup_logger(args.verbose)
+    ok = rebuild_market_graph_from_args(args)
+    if not ok:
+        sys.exit(1)
 
 
 def handle_stats(args):
@@ -356,6 +402,8 @@ def main():
     crawl_parser.add_argument("--skip-existing", action="store_true", default=True, help="Skip already stored IDs")
     crawl_parser.add_argument("--resume", action="store_true", default=False, help="Resume from last saved checkpoint")
     crawl_parser.add_argument("--no-embed", action="store_true", default=False, help="Disable on-the-fly vector embedding during crawl")
+    crawl_parser.add_argument("--skip-graph-rebuild", action="store_true", default=False, help="Skip rebuilding vn_market_graph.json after crawl completes")
+    crawl_parser.add_argument("--force-graph-rebuild", action="store_true", default=False, help="Rebuild vn_market_graph.json even if 0 new jobs were crawled")
     crawl_parser.add_argument("--sqlite", type=str, default=None, help="Optional SQLite path if fallback is desired")
 
     # DB Connection params
@@ -399,6 +447,17 @@ def main():
     export_parser.add_argument("--pg-password", type=str, default=PG_PASSWORD, help="PostgreSQL password")
     export_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
 
+    # Subcommand: rebuild-graph
+    graph_parser = subparsers.add_parser("rebuild-graph", help="Rebuild VN Market GNN Graph JSON from the jobs database")
+    graph_parser.add_argument("--sqlite", type=str, default=None, help="Optional SQLite path instead of PostgreSQL")
+    graph_parser.add_argument("--include-closed", action="store_true", default=False, help="Include closed jobs when rebuilding graph")
+    graph_parser.add_argument("--pg-host", type=str, default=PG_HOST, help="PostgreSQL host")
+    graph_parser.add_argument("--pg-port", type=int, default=PG_PORT, help="PostgreSQL port")
+    graph_parser.add_argument("--pg-db", type=str, default=PG_DB, help="PostgreSQL database name")
+    graph_parser.add_argument("--pg-user", type=str, default=PG_USER, help="PostgreSQL user")
+    graph_parser.add_argument("--pg-password", type=str, default=PG_PASSWORD, help="PostgreSQL password")
+    graph_parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
+
     args = parser.parse_args()
     if args.command == "crawl":
         handle_crawl(args)
@@ -409,6 +468,8 @@ def main():
         handle_stats(args)
     elif args.command == "export":
         handle_export(args)
+    elif args.command == "rebuild-graph":
+        handle_rebuild_graph(args)
 
 
 if __name__ == "__main__":
