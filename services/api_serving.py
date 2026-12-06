@@ -8,9 +8,18 @@ Integrates pgvector cosine similarity search with dynamic multi-criteria scoring
 - 20% Role Category Alignment
 """
 
+import base64
+import io
+import json
+import os
 import re
+import threading
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from services.embedder import JobEmbedder
@@ -23,10 +32,50 @@ app = FastAPI(
     version="1.1.0",
 )
 
+_raw_cors_origins = os.getenv("CORS_ALLOWED_ORIGINS", "*").strip()
+_cors_origins = [o.strip() for o in _raw_cors_origins.split(",") if o.strip()] or ["*"]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=("*" not in _cors_origins),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Global instances
 embedder: Optional[JobEmbedder] = None
 storage: Optional[PgVectorStorage] = None
 role_classifier: Optional[RoleClassifier] = None
+_market_graph_cache: Optional[Dict[str, Any]] = None
+_market_graph_mtime: Optional[float] = None
+_market_graph_lock = threading.Lock()
+
+MARKET_GRAPH_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "ml_training"
+    / "graph"
+    / "artifacts"
+    / "vn_market_graph.json"
+)
+
+
+def _load_market_graph(force_reload: bool = False) -> Dict[str, Any]:
+    """Load and cache the precomputed Vietnam IT Market GNN Graph JSON, auto-reloading when the artifact updates."""
+    global _market_graph_cache, _market_graph_mtime
+    if not MARKET_GRAPH_PATH.exists():
+        raise FileNotFoundError(f"Market graph artifact not found at {MARKET_GRAPH_PATH}")
+
+    current_mtime = MARKET_GRAPH_PATH.stat().st_mtime
+    if not force_reload and _market_graph_cache is not None and _market_graph_mtime == current_mtime:
+        return _market_graph_cache
+
+    with _market_graph_lock:
+        current_mtime = MARKET_GRAPH_PATH.stat().st_mtime
+        if force_reload or _market_graph_cache is None or _market_graph_mtime != current_mtime:
+            with MARKET_GRAPH_PATH.open("r", encoding="utf-8") as f:
+                _market_graph_cache = json.load(f)
+            _market_graph_mtime = current_mtime
+    return _market_graph_cache
 
 
 @app.on_event("startup")
@@ -67,6 +116,13 @@ class JobMatchItem(BaseModel):
     final_score: Optional[float] = Field(None, description="Alias for similarity")
     semantic_score: Optional[float] = Field(None, description="Alias for similarity")
     final_rank: Optional[int] = Field(None, description="Alias for rank")
+    url: Optional[str] = None
+    source: Optional[str] = None
+    description_text: Optional[str] = None
+    requirements_text: Optional[str] = None
+    skills_match: Optional[float] = Field(None, description="Candidate skills overlap score (0.0 to 1.0)")
+    experience_match: Optional[float] = Field(None, description="Experience alignment score (0.0 to 1.0)")
+    role_match: Optional[float] = Field(None, description="Role category alignment score (0.0 to 1.0)")
 
 
 class JobSearchResponse(BaseModel):
@@ -248,6 +304,16 @@ def search_jobs(req: JobSearchRequest):
     results = []
     for rank, j in enumerate(candidates, start=1):
         sim = round(max(0.0, min(1.0, float(j.get("similarity", 0.0)))), 4)
+        skills_sc = compute_skills_match(j.get("skills", ""), req.skills)
+        exp_sc = compute_experience_match(str(j.get("experience", "") or ""), req.experience_years)
+        role_sc = compute_role_match(
+            j.get("role_category"),
+            str(j.get("title", "")),
+            req.role,
+            req.skills,
+            req.description or "",
+            role_classifier,
+        )
         results.append(
             JobMatchItem(
                 job_id=str(j.get("id", "")),
@@ -266,6 +332,13 @@ def search_jobs(req: JobSearchRequest):
                 final_score=sim,
                 semantic_score=sim,
                 final_rank=rank,
+                url=j.get("url"),
+                source=j.get("source"),
+                description_text=j.get("description_text"),
+                requirements_text=j.get("requirements_text"),
+                skills_match=skills_sc,
+                experience_match=exp_sc,
+                role_match=role_sc,
             )
         )
 
@@ -282,6 +355,225 @@ def search_jobs(req: JobSearchRequest):
         target_locations=target_locs,
         jobs=results,
     )
+
+
+class CVParseRequest(BaseModel):
+    filename: str = Field(..., description="Original CV file name (e.g. resume.pdf, cv.docx, cv.txt)")
+    extracted_text: Optional[str] = Field(
+        None,
+        description="Optional plain text already extracted on the client (e.g. from PDF.js)",
+    )
+    content_base64: Optional[str] = Field(
+        None,
+        description="Optional base64-encoded file bytes for server-side .txt/.md/.docx extraction",
+    )
+
+
+class CVParseResponse(BaseModel):
+    filename: str
+    skills: List[str] = Field(default_factory=list)
+    role: Optional[str] = None
+    level: Optional[str] = None
+    experience_years: Optional[float] = None
+    summary_text: str = ""
+    char_count: int = 0
+
+
+CV_SKILL_ALIASES: Dict[str, str] = {
+    "reactjs": "react",
+    "react.js": "react",
+    "nextjs": "next.js",
+    "nodejs": "node.js",
+    "vuejs": "vue.js",
+    "postgres": "postgresql",
+    "k8s": "kubernetes",
+    "ml": "machine learning",
+    "dl": "deep learning",
+    "genai": "generative ai",
+    "golang": "go",
+    "ts": "typescript",
+    "js": "javascript",
+    "springboot": "spring boot",
+    "restful": "rest api",
+    "rest apis": "rest api",
+    "py": "python",
+}
+
+
+def _extract_docx_text(raw_bytes: bytes) -> str:
+    """Extract plain text from a .docx archive using Python stdlib only."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        paragraphs = []
+        for elem in root.iter():
+            if elem.tag.endswith("}t") and elem.text:
+                paragraphs.append(elem.text)
+            elif elem.tag.endswith("}p"):
+                paragraphs.append("\n")
+        return re.sub(r"\s+", " ", "".join(paragraphs)).strip()
+    except Exception:
+        return ""
+
+
+def _extract_skills_from_cv_text(text: str) -> List[str]:
+    """Match IT skills in CV text against canonical skills from vn_market_graph.json."""
+    lower_text = f" {text.lower()} "
+    canonical_skills: List[str] = []
+    try:
+        graph = _load_market_graph()
+        canonical_skills = [
+            str(n.get("name", "")).strip()
+            for n in graph.get("nodes", [])
+            if n.get("type") == "skill" and n.get("name")
+        ]
+    except Exception:
+        canonical_skills = [
+            "python", "java", "sql", "react", "typescript", "node.js", "fastapi",
+            "spring boot", "docker", "kubernetes", "aws", "postgresql", "pytorch",
+            "tensorflow", "machine learning", "deep learning", "nlp", "llm",
+            "generative ai", "agentic ai", "apache spark", "kafka", "devops",
+            "ci/cd", "terraform", "rest api", "microservices", "c++", "c#", ".net",
+        ]
+
+    matched: List[str] = []
+    seen = set()
+
+    def _has_token(term: str) -> bool:
+        escaped = re.escape(term.lower())
+        pattern = rf"(?<![a-z0-9+#]){escaped}(?![a-z0-9+#])"
+        return re.search(pattern, lower_text) is not None
+
+    for alias, canonical in CV_SKILL_ALIASES.items():
+        if canonical not in seen and _has_token(alias):
+            seen.add(canonical)
+            matched.append(canonical)
+
+    for skill in canonical_skills:
+        low = skill.lower()
+        if len(low) < 2 or low in seen:
+            continue
+        if _has_token(low):
+            seen.add(low)
+            matched.append(skill)
+
+    return matched[:15]
+
+
+def _infer_level_and_exp_from_cv(text: str) -> tuple[Optional[str], Optional[float]]:
+    """Infer seniority level and experience years from CV text."""
+    lower = text.lower()
+    exp_years: Optional[float] = None
+    exp_matches = re.findall(
+        r"(\d+(?:\.\d+)?)\s*(?:\+|plus)?\s*(?:years?|yrs?|năm)\s*(?:of\s+)?(?:experience|exp|kinh nghiệm)?",
+        lower,
+    )
+    if exp_matches:
+        nums = [float(v) for v in exp_matches if 0.0 < float(v) <= 25.0]
+        if nums:
+            exp_years = max(nums)
+
+    level: Optional[str] = None
+    if re.search(r"\b(principal|staff|tech\s*lead|team\s*lead|architect)\b", lower):
+        level = "Lead"
+    elif re.search(r"\bsenior\b", lower) or (exp_years is not None and exp_years >= 4.0):
+        level = "Senior"
+    elif re.search(r"\bmiddle\b|\bmid-?level\b", lower) or (exp_years is not None and exp_years >= 2.0):
+        level = "Middle"
+    elif re.search(r"\bjunior\b", lower) or (exp_years is not None and exp_years >= 1.0):
+        level = "Junior"
+    elif re.search(r"\bfresher\b|\bgraduate\b", lower):
+        level = "Fresher"
+    elif re.search(r"\bintern\b|thực tập", lower):
+        level = "Intern"
+
+    return level, exp_years
+
+
+@app.post("/api/v1/cv/parse", response_model=CVParseResponse)
+def parse_cv(req: CVParseRequest):
+    """Parse uploaded CV payload (text or base64 .docx/.txt) and extract IT skills, role, level, and exp."""
+    text = (req.extracted_text or "").strip()
+
+    if not text and req.content_base64:
+        try:
+            raw_bytes = base64.b64decode(req.content_base64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 CV payload: {exc}")
+
+        fname_lower = req.filename.lower()
+        if fname_lower.endswith(".docx"):
+            text = _extract_docx_text(raw_bytes)
+        else:
+            text = raw_bytes.decode("utf-8", errors="ignore").strip()
+
+    if not text:
+        raise HTTPException(status_code=422, detail="Không thể trích xuất nội dung văn bản từ tệp CV.")
+
+    clean_text = re.sub(r"\s+", " ", text).strip()
+    skills = _extract_skills_from_cv_text(clean_text)
+    level, exp_years = _infer_level_and_exp_from_cv(clean_text)
+
+    classifier = role_classifier or RoleClassifier()
+    inferred_role = classifier.classify(clean_text[:1200], skills)
+    summary_snippet = clean_text[:320].strip()
+
+    return CVParseResponse(
+        filename=req.filename,
+        skills=skills,
+        role=inferred_role,
+        level=level,
+        experience_years=exp_years,
+        summary_text=summary_snippet,
+        char_count=len(clean_text),
+    )
+
+
+@app.get("/api/v1/market-graph")
+def get_market_graph(
+    min_bridge_weight: float = Query(
+        0.55,
+        ge=0.0,
+        le=1.0,
+        description="Minimum GNN cosine similarity for gnn_skill_bridge edges",
+    )
+):
+    """Serve the Vietnam IT Job Market Knowledge Graph (Text-Init LightGCN)."""
+    try:
+        graph = _load_market_graph()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    if min_bridge_weight <= 0.55:
+        return graph
+
+    filtered_edges = [
+        edge
+        for edge in graph.get("edges", [])
+        if edge.get("type") != "gnn_skill_bridge" or float(edge.get("weight", 0.0)) >= min_bridge_weight
+    ]
+    return {
+        "summary": graph.get("summary", {}),
+        "nodes": graph.get("nodes", []),
+        "edges": filtered_edges,
+        "company_clusters": graph.get("company_clusters", []),
+    }
+
+
+@app.post("/api/v1/market-graph/reload")
+def reload_market_graph():
+    """Force reload the Vietnam IT Market GNN Graph artifact from disk after a crawl batch."""
+    try:
+        graph = _load_market_graph(force_reload=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {
+        "status": "reloaded",
+        "num_nodes": len(graph.get("nodes", [])),
+        "num_edges": len(graph.get("edges", [])),
+        "updated_mtime": _market_graph_mtime,
+    }
 
 
 @app.get("/api/v1/metrics")
