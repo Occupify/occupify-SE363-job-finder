@@ -22,6 +22,7 @@ COPY services/ ./services/
 COPY streaming/ ./streaming/
 COPY producer/ ./producer/
 COPY ml_training/data_preprocessing.py ml_training/inference.py ./ml_training/
+COPY ml_training/graph/ ./ml_training/graph/
 COPY ml_training/models/ ./ml_training/models/
 COPY data/mappings/ ./data/mappings/
 COPY data/sample_jobs.json ./data/sample_jobs.json
