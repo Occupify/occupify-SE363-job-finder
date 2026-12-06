@@ -1,8 +1,9 @@
 import time
 import random
 import logging
+import urllib.parse
 from abc import ABC, abstractmethod
-from typing import Generator, Optional, List, Any, Callable, Set
+from typing import Generator, Iterable, Optional, List, Any, Callable, Set
 from curl_cffi import requests
 from crawler.config import (
     DEFAULT_HEADERS,
@@ -10,7 +11,6 @@ from crawler.config import (
     DEFAULT_DELAY_MIN,
     DEFAULT_DELAY_MAX,
     DEFAULT_MAX_RETRIES,
-    USER_AGENTS_POOL,
     IMPERSONATE_PROFILES,
     DOMAIN_CRAWL_POLICIES,
 )
@@ -50,14 +50,35 @@ class BaseCrawler(ABC):
         """Logs a successful scrape event to the crawler's dedicated log file."""
         self.crawler_logger.log_success(job, elapsed_ms=elapsed_ms, url=url)
 
+    @staticmethod
+    def is_allowed_url(url: str, allowed_hosts: Iterable[str]) -> bool:
+        """Validates that a URL uses http(s) and its hostname is in the allowed_hosts allowlist."""
+        if not isinstance(url, str) or not url.strip():
+            return False
+        try:
+            parsed = urllib.parse.urlparse(url.strip())
+        except ValueError:
+            return False
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        hostname = (parsed.hostname or "").lower()
+        if not hostname:
+            return False
+        allowed = {h.lower() for h in allowed_hosts if h}
+        return hostname in allowed
+
     def _init_session(self) -> None:
         """Initializes or resets HTTP session with fresh headers and TLS profile."""
         profile = self.impersonate or random.choice(IMPERSONATE_PROFILES)
         self.session = requests.Session(impersonate=profile)
-        headers = dict(DEFAULT_HEADERS)
-        headers["User-Agent"] = random.choice(USER_AGENTS_POOL)
+        # Preserve curl_cffi's impersonated User-Agent and sec-ch-ua for TLS fingerprint consistency
+        headers = {
+            k: v
+            for k, v in DEFAULT_HEADERS.items()
+            if k.lower() in ("accept-language", "accept")
+        }
         self.session.headers.update(headers)
-        logger.debug(f"Initialized crawler session with profile={profile}, UA={headers['User-Agent'][:35]}...")
+        logger.debug(f"Initialized crawler session with profile={profile}")
 
     def sleep(self) -> None:
         """Sleeps for a random duration with Gaussian/jitter delay to prevent bot pattern detection."""
@@ -106,6 +127,24 @@ class BaseCrawler(ABC):
 
                 # Handle Rate Limit (429) or Cloudflare / PerimeterX Block (403)
                 elif resp.status_code in [429, 403]:
+                    if resp.status_code == 403:
+                        cf_mitigated = ((resp.headers.get("cf-mitigated") if resp.headers else None) or "").lower()
+                        body_head = (getattr(resp, "text", None) or "")[:2000].lower()
+                        if (
+                            "challenge" in cf_mitigated
+                            or "just a moment" in body_head
+                            or "attention required! | cloudflare" in body_head
+                        ):
+                            self.crawler_logger.log_error(
+                                error_code=resp.status_code,
+                                error_message="WAF/Cloudflare challenge detected — failing fast without retry",
+                                url=url,
+                                elapsed_ms=self.last_latency_ms,
+                            )
+                            logger.warning(
+                                f"WAF/Cloudflare challenge detected — failing fast without retry (HTTP 403) on {url}"
+                            )
+                            return resp
                     self.crawler_logger.log_error(
                         error_code=resp.status_code,
                         error_message=f"WAF Rate Limit / Challenge (attempt {attempt}/{self.max_retries})",
@@ -118,7 +157,7 @@ class BaseCrawler(ABC):
                         f"Cooling down for {wait_time:.1f}s and regenerating session (attempt {attempt}/{self.max_retries})..."
                     )
                     time.sleep(wait_time)
-                    # Rotate TLS fingerprint and User-Agent
+                    # Rotate TLS fingerprint
                     self.impersonate = random.choice(IMPERSONATE_PROFILES)
                     self._init_session()
                     req_headers = dict(self.session.headers)

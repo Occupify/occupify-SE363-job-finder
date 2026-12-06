@@ -2,10 +2,11 @@ import re
 import logging
 from typing import Generator, Optional, Set, Callable
 from bs4 import BeautifulSoup
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
-from crawler.parsers.careerlink import CareerLinkParser
+from crawler.parsers.careerlink import CareerLinkParser, is_robot_challenge
 from crawler.storage.redis_dedup import RedisDeduplicator
 
 logger = logging.getLogger(__name__)
@@ -13,12 +14,14 @@ logger = logging.getLogger(__name__)
 
 class CareerLinkCrawler(BaseCrawler):
     BASE_URL = "https://www.careerlink.vn"
+    ALLOWED_HOSTS = {"careerlink.vn", "www.careerlink.vn"}
     # Category 19: CNTT - Phần mềm (Software / IT)
     IT_CATEGORY_PATH = "/viec-lam/cntt-phan-mem/19"
 
     def __init__(self, redis_dedup: Optional[RedisDeduplicator] = None, **kwargs):
         kwargs.setdefault("domain_name", "careerlink")
-        super().__init__(**kwargs)
+        kwargs.setdefault("impersonate", "chrome124")
+        super().__init__(redis_dedup=redis_dedup, **kwargs)
         self.parser = CareerLinkParser()
         self.redis_dedup = redis_dedup or RedisDeduplicator()
         self.current_page = 1
@@ -31,13 +34,16 @@ class CareerLinkCrawler(BaseCrawler):
         domain: str = "software",
         start_page: int = 1,
         max_age_days: int = 30,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
         consecutive_old_pages = 0
+        seen_ids: Set[str] = set()
 
         logger.info(
             f"Starting CareerLink crawl: query='{query or ''}', start_page={start_page}, "
@@ -47,6 +53,12 @@ class CareerLinkCrawler(BaseCrawler):
         while True:
             if max_pages is not None and (page - start_page) >= max_pages:
                 logger.info(f"Reached max pages ({max_pages}) for CareerLink.")
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[CareerLink] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
                 break
 
             self.current_page = page
@@ -64,6 +76,12 @@ class CareerLinkCrawler(BaseCrawler):
                 logger.error(f"Failed to fetch CareerLink list page {page} ({list_url})")
                 break
 
+            if is_robot_challenge(resp.text):
+                logger.warning(
+                    f"[CareerLink] Robot/CAPTCHA challenge page detected on list page {page} ({list_url}); halting crawl cleanly."
+                )
+                break
+
             soup = BeautifulSoup(resp.text, "html.parser")
 
             # Extract job links
@@ -75,8 +93,9 @@ class CareerLinkCrawler(BaseCrawler):
                     j_slug, j_id = m.group(1), m.group(2)
                     composite_id = f"careerlink:{j_id}"
                     full_url = f"{self.BASE_URL}{href}" if href.startswith("/") else href
-                    # Deduplicate within this page batch
-                    if not any(x[0] == composite_id for x in job_entries):
+                    # Deduplicate across pages and within this page batch
+                    if composite_id not in seen_ids:
+                        seen_ids.add(composite_id)
                         job_entries.append((composite_id, j_id, full_url))
 
             if not job_entries:
@@ -100,18 +119,37 @@ class CareerLinkCrawler(BaseCrawler):
                 if existing_ids and composite_id in existing_ids:
                     continue
 
+                if not self.is_allowed_url(job_url, self.ALLOWED_HOSTS):
+                    logger.warning(
+                        "[CareerLink] Skipping off-origin or non-HTTP(S) detail URL: %s",
+                        job_url,
+                    )
+                    continue
+
                 self.sleep()
                 detail_resp = self.fetch(job_url)
                 if not detail_resp or detail_resp.status_code != 200:
                     logger.warning(f"Failed to fetch detail for {job_url}")
                     continue
 
-                posting = self.parser.parse(detail_resp.text, url=job_url)
+                if is_robot_challenge(detail_resp.text):
+                    logger.warning(
+                        f"[CareerLink] Robot/CAPTCHA challenge page detected on detail {job_url}; halting crawl cleanly."
+                    )
+                    return
+
+                try:
+                    posting = self.parser.parse(detail_resp.text, url=job_url)
+                except Exception as e:
+                    logger.warning(f"[CareerLink] Failed to parse detail {job_url}: {e}")
+                    continue
                 if not posting:
                     continue
 
                 # 2. Freshness & Inactive Check
-                is_active, reason = JobFreshnessFilter.is_active(posting, max_age_days=max_age_days)
+                is_active, reason = JobFreshnessFilter.is_active(
+                    posting, max_age_days=max_age_days, close_within_days=close_within_days
+                )
                 if not is_active:
                     logger.info(f"[FRESHNESS DROP] Skipping {posting.id} ({posting.title}): {reason}")
                     continue

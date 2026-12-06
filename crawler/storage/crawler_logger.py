@@ -60,6 +60,7 @@ class CrawlerLogger:
             level = getattr(job_data, "job_level", "")
             role = getattr(job_data, "role_category", "")
             target_url = url or getattr(job_data, "url", "")
+            raw_locs = getattr(job_data, "locations", None) or []
         else:
             jid = job_data.get("id", "")
             title = job_data.get("title", "")
@@ -68,16 +69,24 @@ class CrawlerLogger:
             level = job_data.get("job_level", "")
             role = job_data.get("role_category", "")
             target_url = url or job_data.get("url", "")
+            raw_locs = job_data.get("locations", "")
+
+        if isinstance(raw_locs, (list, tuple)):
+            loc_str = ", ".join(str(x).strip() for x in raw_locs if str(x).strip())
+        else:
+            loc_str = str(raw_locs or "").strip()
 
         # Sanitize single quotes and linebreaks for inline safety
         clean_title = str(title).replace("\n", " ").replace('"', "'").strip()
         clean_company = str(company).replace("\n", " ").replace('"', "'").strip()
         clean_salary = str(salary).replace("\n", " ").strip() or "N/A"
+        clean_loc = loc_str.replace("\n", " ").replace('"', "'").strip() or "N/A"
 
         line = (
             f"[{now_str}] [SUCCESS] time={elapsed_ms:.1f}ms | id={jid} | "
             f'title="{clean_title}" | company="{clean_company}" | salary="{clean_salary}" | '
-            f"level={level or 'N/A'} | role={role or 'N/A'} | url={target_url}\n"
+            f"level={level or 'N/A'} | role={role or 'N/A'} | url={target_url} | "
+            f'location="{clean_loc}"\n'
         )
 
         with open(self.log_file, "a", encoding="utf-8") as f:

@@ -9,6 +9,22 @@ from crawler.parsers.base import BaseParser, clean_html, parse_salary_text
 
 logger = logging.getLogger(__name__)
 
+_ROBOT_CHALLENGE_MARKERS = (
+    "xác nhận bạn không phải robot",
+    "verify you are human",
+    "just a moment",
+    "g-recaptcha",
+    "cf-challenge",
+)
+
+
+def is_robot_challenge(html: Optional[str]) -> bool:
+    """Return True if HTML is a CAPTCHA / anti-bot challenge page."""
+    if not html:
+        return False
+    lower = html.lower()
+    return any(marker in lower for marker in _ROBOT_CHALLENGE_MARKERS)
+
 
 class CareerLinkParser(BaseParser):
     def __init__(self):
@@ -16,6 +32,10 @@ class CareerLinkParser(BaseParser):
 
     def parse(self, raw_html: str, url: str = "") -> Optional[JobPosting]:
         if not raw_html or not raw_html.strip():
+            return None
+
+        if is_robot_challenge(raw_html):
+            logger.warning(f"[CareerLink] Robot/CAPTCHA challenge detected while parsing {url or '<inline html>'}")
             return None
 
         soup = BeautifulSoup(raw_html, "html.parser")

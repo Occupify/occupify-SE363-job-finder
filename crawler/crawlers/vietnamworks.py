@@ -1,5 +1,6 @@
 import logging
 from typing import Generator, Optional, List, Set, Callable
+from crawler.config import DEFAULT_MAX_SAFETY_PAGES
 from crawler.crawlers.base import BaseCrawler
 from crawler.models.job import JobPosting
 from crawler.models.freshness import JobFreshnessFilter
@@ -32,13 +33,16 @@ class VietnamWorksCrawler(BaseCrawler):
         hits_per_page: int = 50,
         start_page: int = 0,
         max_age_days: int = 30,
+        close_within_days: Optional[int] = None,
         existing_ids: Optional[Set[str]] = None,
         on_page_start: Optional[Callable[[int], None]] = None,
+        max_safety_pages: int = DEFAULT_MAX_SAFETY_PAGES,
         **kwargs,
     ) -> Generator[JobPosting, None, None]:
         page = start_page
         total_yielded = 0
         consecutive_old_pages = 0
+        seen_ids: Set[str] = set()
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -70,6 +74,12 @@ class VietnamWorksCrawler(BaseCrawler):
         while True:
             if max_pages is not None and (page - start_page) >= max_pages:
                 logger.info(f"Reached max pages ({max_pages}) for VietnamWorks.")
+                break
+            if (page - start_page) >= max_safety_pages:
+                logger.warning(
+                    "[VietnamWorks] Reached max_safety_pages ceiling (%d); halting to prevent infinite loop.",
+                    max_safety_pages,
+                )
                 break
 
             self.current_page = page
@@ -104,6 +114,7 @@ class VietnamWorksCrawler(BaseCrawler):
                 break
 
             page_active_count = 0
+            new_items_on_page = 0
 
             for raw_item in jobs_data:
                 if limit is not None and total_yielded >= limit:
@@ -112,6 +123,10 @@ class VietnamWorksCrawler(BaseCrawler):
 
                 job_id = str(raw_item.get("jobId") or "")
                 composite_id = f"vietnamworks:{job_id}"
+                if composite_id in seen_ids:
+                    continue
+                seen_ids.add(composite_id)
+                new_items_on_page += 1
 
                 # 1. Redis pre-check
                 if self.redis_dedup.is_seen(composite_id):
@@ -126,7 +141,9 @@ class VietnamWorksCrawler(BaseCrawler):
                     continue
 
                 # 2. Freshness & Inactive Check
-                is_active, reason = JobFreshnessFilter.is_active(job, max_age_days=max_age_days)
+                is_active, reason = JobFreshnessFilter.is_active(
+                    job, max_age_days=max_age_days, close_within_days=close_within_days
+                )
                 if not is_active:
                     logger.info(f"[FRESHNESS DROP] Skipping {job.id} ({job.title}): {reason}")
                     continue
@@ -139,6 +156,10 @@ class VietnamWorksCrawler(BaseCrawler):
                 total_yielded += 1
                 page_active_count += 1
                 yield job
+
+            if new_items_on_page == 0:
+                logger.info(f"No new jobs returned from VietnamWorks on page {page}. Ending crawl.")
+                break
 
             if page_active_count == 0:
                 consecutive_old_pages += 1

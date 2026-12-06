@@ -1,0 +1,13 @@
+[Unit]
+Description=Trigger Occupify Daily Job Crawler Every Morning at 08:00 AM VN (01:00 UTC)
+RefuseManualStart=no
+RefuseManualStop=no
+
+[Timer]
+# Run every day at 01:00 UTC (08:00 AM Indochina Time / Asia/Ho_Chi_Minh)
+OnCalendar=*-*-* 01:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

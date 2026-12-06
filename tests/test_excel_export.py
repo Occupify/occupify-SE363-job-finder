@@ -29,24 +29,24 @@ def test_multisheet_excel_export():
         excel_path = Path(tmpdir) / "jobs.xlsx"
 
         storage = SQLiteStorage(db_path)
-        # Add sample jobs for each of the platforms
+        # Add sample jobs for active platforms
         storage.save_job(make_job("vietnamworks", "101", "Senior Python Dev"))
-        storage.save_job(make_job("itviec", "303", "DevOps Cloud Architect"))
+        storage.save_job(make_job("topdev", "303", "DevOps Cloud Architect"))
         storage.save_job(make_job("careerlink", "404", "AI Specialist"))
-        storage.save_job(make_job("timviec365", "505", "Backend Golang Engineer"))
-        storage.save_job(make_job("indeed", "606", "Data Analyst"))
+        storage.save_job(make_job("joboko", "505", "Backend Golang Engineer"))
+        storage.save_job(make_job("devwork", "606", "Data Analyst"))
 
         counts = DataExporter.export_to_multisheet_excel(db_path, excel_path)
 
         assert excel_path.exists()
         assert counts.get("VietnamWorks") == 1
-        assert counts.get("ITviec") == 1
+        assert counts.get("TopDev") == 1
         assert counts.get("CareerLink") == 1
-        assert counts.get("TimViec365") == 1
-        assert counts.get("Indeed") == 1
+        assert counts.get("Joboko") == 1
+        assert counts.get("Devwork") == 1
 
         wb = openpyxl.load_workbook(excel_path)
-        for expected_sheet in ["VietnamWorks", "ITviec", "CareerLink", "TimViec365", "Indeed"]:
+        for expected_sheet in ["VietnamWorks", "TopDev", "CareerLink", "Joboko", "Devwork"]:
             assert expected_sheet in wb.sheetnames
 
         ws_cl = wb["CareerLink"]
@@ -54,8 +54,8 @@ def test_multisheet_excel_export():
         assert ws_cl.cell(row=2, column=1).value == "careerlink:404"
         assert ws_cl.cell(row=2, column=2).value == "AI Specialist"
 
-        ws_tv = wb["TimViec365"]
-        assert ws_tv.cell(row=2, column=1).value == "timviec365:505"
+        ws_jk = wb["Joboko"]
+        assert ws_jk.cell(row=2, column=1).value == "joboko:505"
 
-        ws_ind = wb["Indeed"]
-        assert ws_ind.cell(row=2, column=1).value == "indeed:606"
+        ws_dw = wb["Devwork"]
+        assert ws_dw.cell(row=2, column=1).value == "devwork:606"

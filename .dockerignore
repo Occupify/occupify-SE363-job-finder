@@ -1,0 +1,13 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+*.pyc
+*.pyo
+.coverage
+htmlcov/
+logs/
+ml_training/dataset/*.csv
+.env
+agent-docs/
+.archify/

@@ -4,6 +4,7 @@ import os
 import torch
 
 DEFAULT_EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+_MODEL_CACHE: Dict[Tuple[str, str], SentenceTransformer] = {}
 
 
 def format_job_text(job: Union[Dict[str, Any], Any]) -> str:
@@ -49,8 +50,22 @@ class JobEmbedder:
 
     def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL, device: Optional[str] = None):
         self.model_name = model_name
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = SentenceTransformer(model_name, device=self.device)
+        target_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        cache_key = (model_name, target_device)
+        if cache_key in _MODEL_CACHE:
+            self.device = target_device
+            self.model = _MODEL_CACHE[cache_key]
+        else:
+            try:
+                self.model = SentenceTransformer(model_name, device=target_device)
+                self.device = target_device
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                target_device = "cpu"
+                cache_key = (model_name, target_device)
+                self.device = target_device
+                self.model = _MODEL_CACHE.get(cache_key) or SentenceTransformer(model_name, device="cpu")
+            _MODEL_CACHE[cache_key] = self.model
         dim_fn = getattr(self.model, "get_embedding_dimension", None) or getattr(
             self.model, "get_sentence_embedding_dimension"
         )
@@ -67,7 +82,7 @@ class JobEmbedder:
             normalize_embeddings=True,
             device=self.device,
         )
-        return [list(vec) for vec in embeddings]
+        return embeddings.tolist()
 
     def embed_query(self, query: str) -> List[float]:
         """Embeds a single query string for semantic cosine / KNN search."""
@@ -79,7 +94,7 @@ class JobEmbedder:
             normalize_embeddings=True,
             device=self.device,
         )
-        return list(vec)
+        return vec.tolist()
 
     def embed_jobs(
         self,

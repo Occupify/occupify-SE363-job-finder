@@ -15,18 +15,15 @@ class JobPosting(BaseModel):
     id: str = Field(description="Unique composite ID format: source:original_id")
     source: Literal[
         "vietnamworks",
-        "itviec",
-        "careerlink",
-        "timviec365",
-        "indeed",
-        "topcv",
         "topdev",
-        "glints",
-        "123job",
-        "ybox",
-        "jobsgo",
-        "vieclam24h",
         "careerviet",
+        "glints",
+        "careerlink",
+        "ybox",
+        "job3s",
+        "joboko",
+        "devwork",
+        "aniday",
     ]
     original_id: str
     url: str
