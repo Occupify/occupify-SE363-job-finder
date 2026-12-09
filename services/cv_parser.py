@@ -255,7 +255,7 @@ class CVParser:
         # misread the fractional digit of e.g. "2.5 years" as 5 years.
         exp_str = f"{int(experience_years)} years" if experience_years is not None else None
         inferred_level = LevelNormalizer.normalize(
-            title=scan_text[:500],
+            title=scan_text[:700],
             raw_level=None,
             experience=exp_str,
             requirements=scan_text[:2000],
