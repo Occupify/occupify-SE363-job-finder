@@ -1,0 +1,216 @@
+{
+  "audit_date": "2026-12-23 00:00:59",
+  "dataset_total_rows": 82616,
+  "dataset_unique_sessions": 26101,
+  "dataset_unique_users": 26101,
+  "dataset_unique_jobs": 5811,
+  "exported_csv_parity": {
+    "matches_ml_training_dataset_csv": true,
+    "train_rows": 57392,
+    "val_rows": 12664,
+    "test_rows": 12560
+  },
+  "session_grouped_split": {
+    "split_name": "Session-Grouped Split (GroupShuffleSplit 70/15/15)",
+    "summary": {
+      "train": {
+        "rows": 57392,
+        "pct_rows": 69.47,
+        "sessions": 18270,
+        "unique_users": 18270,
+        "unique_jobs": 5609,
+        "label_counts": {
+          "0": 30566,
+          "1": 21840,
+          "2": 4021,
+          "3": 965
+        },
+        "offer_rate_pct": 1.68
+      },
+      "val": {
+        "rows": 12664,
+        "pct_rows": 15.33,
+        "sessions": 3915,
+        "unique_users": 3915,
+        "unique_jobs": 4094,
+        "label_counts": {
+          "0": 6735,
+          "1": 4852,
+          "2": 858,
+          "3": 219
+        },
+        "offer_rate_pct": 1.73
+      },
+      "test": {
+        "rows": 12560,
+        "pct_rows": 15.2,
+        "sessions": 3916,
+        "unique_users": 3916,
+        "unique_jobs": 4104,
+        "label_counts": {
+          "0": 6671,
+          "1": 4789,
+          "2": 860,
+          "3": 240
+        },
+        "offer_rate_pct": 1.91
+      }
+    },
+    "leakage_checks": {
+      "session_id_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "user_id_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "user_job_pair_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "zero_identity_leakage_pass": true
+    },
+    "job_overlap_analysis": {
+      "train_unique_jobs": 5609,
+      "test_unique_jobs": 4104,
+      "shared_jobs_count": 3983,
+      "test_unique_jobs_seen_in_train_pct": 97.05,
+      "test_rows_with_train_job_pct": 98.81
+    },
+    "temporal_audit": {
+      "train_date_range": {
+        "min": "2018-03-09",
+        "max": "2025-04-10"
+      },
+      "val_date_range": {
+        "min": "2018-03-25",
+        "max": "2025-04-21"
+      },
+      "test_date_range": {
+        "min": "2018-03-20",
+        "max": "2025-04-14"
+      },
+      "strict_chronological_no_future_overlap": false
+    }
+  },
+  "chronological_split": {
+    "split_name": "Chronological Split (Time-ordered 70/15/15)",
+    "summary": {
+      "train": {
+        "rows": 63488,
+        "pct_rows": 76.85,
+        "sessions": 18270,
+        "unique_users": 18270,
+        "unique_jobs": 5677,
+        "label_counts": {
+          "0": 31954,
+          "1": 25658,
+          "2": 4650,
+          "3": 1226
+        },
+        "offer_rate_pct": 1.93
+      },
+      "val": {
+        "rows": 9506,
+        "pct_rows": 11.51,
+        "sessions": 3915,
+        "unique_users": 3915,
+        "unique_jobs": 1079,
+        "label_counts": {
+          "0": 5187,
+          "1": 3521,
+          "2": 704,
+          "3": 94
+        },
+        "offer_rate_pct": 0.99
+      },
+      "test": {
+        "rows": 9622,
+        "pct_rows": 11.65,
+        "sessions": 3916,
+        "unique_users": 3916,
+        "unique_jobs": 637,
+        "label_counts": {
+          "0": 6831,
+          "1": 2302,
+          "2": 385,
+          "3": 104
+        },
+        "offer_rate_pct": 1.08
+      }
+    },
+    "leakage_checks": {
+      "session_id_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "user_id_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "user_job_pair_overlap": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "zero_identity_leakage_pass": true
+    },
+    "job_overlap_analysis": {
+      "train_unique_jobs": 5677,
+      "test_unique_jobs": 637,
+      "shared_jobs_count": 514,
+      "test_unique_jobs_seen_in_train_pct": 80.69,
+      "test_rows_with_train_job_pct": 80.52
+    },
+    "temporal_audit": {
+      "train_date_range": {
+        "min": "2018-03-09",
+        "max": "2023-07-26"
+      },
+      "val_date_range": {
+        "min": "2023-07-27",
+        "max": "2024-05-27"
+      },
+      "test_date_range": {
+        "min": "2024-05-27",
+        "max": "2025-04-21"
+      },
+      "strict_chronological_no_future_overlap": true
+    }
+  },
+  "feature_leakage_audit": {
+    "features_checked": 23,
+    "banned_post_outcome_columns_present": [],
+    "suspicious_proxy_features_auc_ge_095": [],
+    "no_feature_target_leakage_pass": true,
+    "top5_single_feature_auc": {
+      "jaccard_skill_similarity": {
+        "auc_pos_vs_neg": 0.7316,
+        "auc_offer_vs_rest": 0.649
+      },
+      "skill_coverage_ratio": {
+        "auc_pos_vs_neg": 0.7121,
+        "auc_offer_vs_rest": 0.6281
+      },
+      "semantic_similarity": {
+        "auc_pos_vs_neg": 0.7112,
+        "auc_offer_vs_rest": 0.6315
+      },
+      "skill_overlap_count": {
+        "auc_pos_vs_neg": 0.7047,
+        "auc_offer_vs_rest": 0.606
+      },
+      "user_skill_redundancy_ratio": {
+        "auc_pos_vs_neg": 0.6461,
+        "auc_offer_vs_rest": 0.6103
+      }
+    }
+  },
+  "runtime_sec": 7.31
+}

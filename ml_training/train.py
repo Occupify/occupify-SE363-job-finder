@@ -54,6 +54,10 @@ def parse_args():
     parser.add_argument("--learning_rate", type=float, default=0.04, help="Tốc độ học (learning rate)")
     parser.add_argument("--max_depth", type=int, default=5, help="Độ sâu tối đa của cây quyết định")
     parser.add_argument("--early_stopping_rounds", type=int, default=25, help="Số vòng dừng sớm nếu val metric không tăng")
+    parser.add_argument("--offer_weight", type=float, default=1.0, help="Trọng số nhóm truy vấn cho session chứa Offer (label=3)")
+    parser.add_argument("--interview_weight", type=float, default=1.0, help="Trọng số nhóm truy vấn cho session chứa Interview (label=2)")
+    parser.add_argument("--gain_map", type=str, default="", help="Ánh xạ gain tùy chỉnh dạng '0:0,1:1,2:3,3:7'")
+    parser.add_argument("--merge_interview_offer", action="store_true", help="Gộp nhãn Interview (2) và Offer (3) thành 2")
     return parser.parse_args()
 
 
@@ -118,11 +122,27 @@ def train():
     print("\n[Bước 1/3] Nạp và kiểm tra dữ liệu...")
     train_df, val_df = load_data(data_dir)
 
-    X_train, y_train = train_df[FEATURE_COLS], train_df['label']
+    X_train, y_train = train_df[FEATURE_COLS], train_df['label'].copy()
     group_train = train_df['session_id'].value_counts(sort=False).to_numpy()
 
-    X_val, y_val = val_df[FEATURE_COLS], val_df['label']
+    X_val, y_val = val_df[FEATURE_COLS], val_df['label'].copy()
     group_val = val_df['session_id'].value_counts(sort=False).to_numpy()
+
+    # Tùy chọn xử lý lệch lớp Offer (gộp Interview+Offer, gain mapping, hoặc trọng số nhóm truy vấn)
+    sample_weight = None
+    if args.offer_weight != 1.0 or args.interview_weight != 1.0:
+        grp_max = train_df.groupby('session_id', sort=False)['label'].max().to_numpy()
+        sample_weight = pd.Series(1.0, index=range(len(grp_max)), dtype=float).to_numpy()
+        sample_weight[grp_max == 2] = args.interview_weight
+        sample_weight[grp_max == 3] = args.offer_weight
+
+    if args.merge_interview_offer:
+        y_train = y_train.map({0: 0, 1: 1, 2: 2, 3: 2})
+        y_val = y_val.map({0: 0, 1: 1, 2: 2, 3: 2})
+    elif args.gain_map:
+        gmap = {int(k): int(v) for k, v in (pair.split(':') for pair in args.gain_map.split(','))}
+        y_train = y_train.map(gmap)
+        y_val = y_val.map(gmap)
 
     # Bước 2: Khởi tạo và huấn luyện XGBRanker (gộp tham số sạch sẽ)
     print("\n[Bước 2/3] Huấn luyện mô hình XGBRanker...")
@@ -139,6 +159,7 @@ def train():
     ranker.fit(
         X_train, y_train,
         group=group_train,
+        sample_weight=sample_weight,
         eval_set=[(X_val, y_val)],
         eval_group=[group_val],
         verbose=10
