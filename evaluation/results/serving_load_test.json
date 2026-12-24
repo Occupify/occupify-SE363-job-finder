@@ -1,0 +1,78 @@
+{
+  "pytorch": [
+    {
+      "requests": 20,
+      "concurrency": 10,
+      "total_s": 3.56,
+      "rps": 5.61,
+      "p50_ms": 1762.9,
+      "p95_ms": 1855.6,
+      "p99_ms": 1880.5
+    },
+    {
+      "requests": 50,
+      "concurrency": 20,
+      "total_s": 9.44,
+      "rps": 5.3,
+      "p50_ms": 3612.8,
+      "p95_ms": 4100.9,
+      "p99_ms": 4130.1
+    },
+    {
+      "requests": 100,
+      "concurrency": 20,
+      "total_s": 18.18,
+      "rps": 5.5,
+      "p50_ms": 3601.5,
+      "p95_ms": 3749.4,
+      "p99_ms": 3814.4
+    },
+    {
+      "requests": 200,
+      "concurrency": 20,
+      "total_s": 37.32,
+      "rps": 5.36,
+      "p50_ms": 3722.0,
+      "p95_ms": 3851.9,
+      "p99_ms": 3908.1
+    }
+  ],
+  "onnx_int8": [
+    {
+      "requests": 20,
+      "concurrency": 10,
+      "total_s": 0.76,
+      "rps": 26.44,
+      "p50_ms": 328.4,
+      "p95_ms": 392.0,
+      "p99_ms": 424.3
+    },
+    {
+      "requests": 50,
+      "concurrency": 20,
+      "total_s": 2.17,
+      "rps": 23.04,
+      "p50_ms": 780.0,
+      "p95_ms": 932.3,
+      "p99_ms": 962.3
+    },
+    {
+      "requests": 100,
+      "concurrency": 20,
+      "total_s": 3.86,
+      "rps": 25.91,
+      "p50_ms": 718.1,
+      "p95_ms": 822.8,
+      "p99_ms": 889.4
+    },
+    {
+      "requests": 200,
+      "concurrency": 20,
+      "total_s": 7.96,
+      "rps": 25.14,
+      "p50_ms": 747.6,
+      "p95_ms": 1052.2,
+      "p99_ms": 1095.2
+    }
+  ]
+}

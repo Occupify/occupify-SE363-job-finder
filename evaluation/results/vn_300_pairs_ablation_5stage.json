@@ -1,0 +1,221 @@
+{
+  "benchmark_date": "2026-12-24 13:32:07",
+  "dataset_version": "v3 (data/raw/it_cvs_30.csv x vietnam_it_jobs_10.csv)",
+  "label_source": "AI-sim v3 (Guideline v1.0, not human-verified)",
+  "xgb_split": "chronological",
+  "fusion_alpha_xgb_from_slide12_chrono": 0.6,
+  "job_popularity_jth_role_deg": {
+    "3560": {
+      "role": "DevOps / Cloud Engineer",
+      "jth_role_deg": 1730.0
+    },
+    "3546": {
+      "role": "Backend Developer",
+      "jth_role_deg": 6590.0
+    },
+    "3562": {
+      "role": "Fullstack Developer",
+      "jth_role_deg": 5812.0
+    },
+    "1699": {
+      "role": "Frontend Developer",
+      "jth_role_deg": 3445.0
+    },
+    "2087": {
+      "role": "Mobile Developer (Android)",
+      "jth_role_deg": 1826.0
+    },
+    "3701": {
+      "role": "IT Business Analyst",
+      "jth_role_deg": 1725.0
+    },
+    "2484": {
+      "role": "QA / Software Tester",
+      "jth_role_deg": 0.0
+    },
+    "5372": {
+      "role": "Data Engineer",
+      "jth_role_deg": 609.0
+    },
+    "1645": {
+      "role": "AI / ML Engineer",
+      "jth_role_deg": 147.0
+    },
+    "2027": {
+      "role": "Security / Cybersecurity Engineer",
+      "jth_role_deg": 487.0
+    }
+  },
+  "gnn_inductive_stats": {
+    "total_unique_skills": 152,
+    "matched_jth_skills": 111,
+    "inductive_unseen_skills": 41,
+    "matched_jth_roles": 4,
+    "inductive_unseen_roles": 12,
+    "learned_beta_skill_mix": 0.6528
+  },
+  "stages_rel_ge_1": {
+    "1_most_popular": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.2578,
+      "recall@1": 0.0937,
+      "ndcg@3": 0.2886,
+      "recall@3": 0.2701,
+      "ndcg@5": 0.3521,
+      "recall@5": 0.4655,
+      "ndcg@10": 0.56,
+      "recall@10": 1.0,
+      "mrr": 0.5023
+    },
+    "2_bm25": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.7291,
+      "recall@1": 0.4546,
+      "ndcg@3": 0.7697,
+      "recall@3": 0.7029,
+      "ndcg@5": 0.7993,
+      "recall@5": 0.8276,
+      "ndcg@10": 0.8653,
+      "recall@10": 1.0,
+      "mrr": 0.8966
+    },
+    "3_bge_m3": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.7635,
+      "recall@1": 0.4385,
+      "ndcg@3": 0.7442,
+      "recall@3": 0.677,
+      "ndcg@5": 0.7862,
+      "recall@5": 0.8282,
+      "ndcg@10": 0.8558,
+      "recall@10": 1.0,
+      "mrr": 0.9253
+    },
+    "4_plus_xgboost_5level": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.6486,
+      "recall@1": 0.3753,
+      "ndcg@3": 0.708,
+      "recall@3": 0.6695,
+      "ndcg@5": 0.7433,
+      "recall@5": 0.7983,
+      "ndcg@10": 0.825,
+      "recall@10": 1.0,
+      "mrr": 0.8563
+    },
+    "5_plus_gnn_lightgcn_xgb": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.7471,
+      "recall@1": 0.427,
+      "ndcg@3": 0.7558,
+      "recall@3": 0.6879,
+      "ndcg@5": 0.8006,
+      "recall@5": 0.8195,
+      "ndcg@10": 0.8652,
+      "recall@10": 1.0,
+      "mrr": 0.8966
+    }
+  },
+  "stages_rel_ge_2": {
+    "1_most_popular": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.2578,
+      "recall@1": 0.0625,
+      "ndcg@3": 0.2886,
+      "recall@3": 0.0625,
+      "ndcg@5": 0.3521,
+      "recall@5": 0.2812,
+      "ndcg@10": 0.56,
+      "recall@10": 1.0,
+      "mrr": 0.2072
+    },
+    "2_bm25": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.7291,
+      "recall@1": 0.6875,
+      "ndcg@3": 0.7697,
+      "recall@3": 0.9375,
+      "ndcg@5": 0.7993,
+      "recall@5": 0.9375,
+      "ndcg@10": 0.8653,
+      "recall@10": 1.0,
+      "mrr": 0.8423
+    },
+    "3_bge_m3": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.7635,
+      "recall@1": 0.5312,
+      "ndcg@3": 0.7442,
+      "recall@3": 0.875,
+      "ndcg@5": 0.7862,
+      "recall@5": 0.9375,
+      "ndcg@10": 0.8558,
+      "recall@10": 1.0,
+      "mrr": 0.7382
+    },
+    "4_plus_xgboost_5level": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.6486,
+      "recall@1": 0.5,
+      "ndcg@3": 0.708,
+      "recall@3": 0.9375,
+      "ndcg@5": 0.7433,
+      "recall@5": 0.9375,
+      "ndcg@10": 0.825,
+      "recall@10": 1.0,
+      "mrr": 0.7485
+    },
+    "5_plus_gnn_lightgcn_xgb": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.7471,
+      "recall@1": 0.625,
+      "ndcg@3": 0.7558,
+      "recall@3": 0.9375,
+      "ndcg@5": 0.8006,
+      "recall@5": 1.0,
+      "ndcg@10": 0.8652,
+      "recall@10": 1.0,
+      "mrr": 0.8146
+    }
+  },
+  "extra_rel_ge_1": {
+    "gnn_standalone_inductive": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 29,
+      "ndcg@1": 0.5747,
+      "recall@1": 0.2718,
+      "ndcg@3": 0.7112,
+      "recall@3": 0.727,
+      "ndcg@5": 0.7309,
+      "recall@5": 0.8195,
+      "ndcg@10": 0.799,
+      "recall@10": 1.0,
+      "mrr": 0.7816
+    }
+  },
+  "extra_rel_ge_2": {
+    "gnn_standalone_inductive": {
+      "evaluated_sessions_ndcg": 29,
+      "evaluated_sessions_rel": 16,
+      "ndcg@1": 0.5747,
+      "recall@1": 0.5,
+      "ndcg@3": 0.7112,
+      "recall@3": 0.8438,
+      "ndcg@5": 0.7309,
+      "recall@5": 0.9375,
+      "ndcg@10": 0.799,
+      "recall@10": 1.0,
+      "mrr": 0.7094
+    }
+  }
+}

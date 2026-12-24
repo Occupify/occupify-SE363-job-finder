@@ -1,0 +1,370 @@
+{
+  "meta": {
+    "embed_model": "BAAI/bge-m3",
+    "num_users": 26101,
+    "num_jobs": 4116,
+    "num_skills": 1056,
+    "num_roles": 85,
+    "num_interactions": 41308,
+    "num_eval_neg": 100,
+    "funnel_weights": {
+      "Application Made": 0.5,
+      "Qualification": 1.0,
+      "Shortlist": 1.0,
+      "Resume Sent": 2.0,
+      "1st Interview": 2.0,
+      "2nd Interview": 3.0,
+      "3rd Interview": 3.0,
+      "4th Interview": 3.0,
+      "Offer Received": 3.0,
+      "Offer Accepted": 3.0
+    },
+    "temporal_unseen_user_pct": 84.08,
+    "temporal_unseen_job_pct": 99.35,
+    "warm_job_warm_pct": 97.19
+  },
+  "pillar1_link_prediction": {
+    "temporal": {
+      "random": {
+        "roc_auc": 0.4965,
+        "ap": 0.0099,
+        "recall@10": 0.0973,
+        "ndcg@10": 0.0449,
+        "mrr": 0.0517
+      },
+      "cooccurrence_idf_jaccard": {
+        "roc_auc": 0.7224,
+        "ap": 0.0476,
+        "recall@10": 0.4476,
+        "ndcg@10": 0.262,
+        "mrr": 0.2241
+      },
+      "bge_m3_zeroshot": {
+        "roc_auc": 0.6506,
+        "ap": 0.0356,
+        "recall@10": 0.3964,
+        "ndcg@10": 0.2383,
+        "mrr": 0.2089
+      },
+      "vanilla_lightgcn": {
+        "roc_auc": 0.6837,
+        "ap": 0.0292,
+        "recall@10": 0.4211,
+        "ndcg@10": 0.2188,
+        "mrr": 0.1802,
+        "train_time_sec": 71.48,
+        "best_epoch": 70
+      },
+      "text_init_relation_lightgcn": {
+        "roc_auc": 0.783,
+        "ap": 0.0596,
+        "recall@10": 0.4996,
+        "ndcg@10": 0.2892,
+        "mrr": 0.2421,
+        "train_time_sec": 75.87,
+        "best_epoch": 60,
+        "learned_relation_weights": {
+          "user_job": 0.7484,
+          "skill": 0.1593,
+          "role": 0.0923
+        },
+        "learned_attr_mix_skill": 0.6521,
+        "learned_layer_weights": [
+          0.2699,
+          0.4362,
+          0.2939
+        ]
+      }
+    },
+    "warm": {
+      "random": {
+        "roc_auc": 0.4954,
+        "ap": 0.0098,
+        "recall@10": 0.0966,
+        "ndcg@10": 0.0448,
+        "mrr": 0.0518
+      },
+      "cooccurrence_idf_jaccard": {
+        "roc_auc": 0.7678,
+        "ap": 0.0386,
+        "recall@10": 0.4878,
+        "ndcg@10": 0.2656,
+        "mrr": 0.2185
+      },
+      "bge_m3_zeroshot": {
+        "roc_auc": 0.721,
+        "ap": 0.0314,
+        "recall@10": 0.4094,
+        "ndcg@10": 0.2319,
+        "mrr": 0.1995
+      },
+      "vanilla_lightgcn": {
+        "roc_auc": 0.8286,
+        "ap": 0.0875,
+        "recall@10": 0.5828,
+        "ndcg@10": 0.3678,
+        "mrr": 0.3181,
+        "train_time_sec": 72.36,
+        "best_epoch": 70
+      },
+      "text_init_relation_lightgcn": {
+        "roc_auc": 0.9053,
+        "ap": 0.1321,
+        "recall@10": 0.7471,
+        "ndcg@10": 0.4961,
+        "mrr": 0.4295,
+        "train_time_sec": 76.37,
+        "best_epoch": 70,
+        "learned_relation_weights": {
+          "user_job": 0.7569,
+          "skill": 0.1526,
+          "role": 0.0905
+        },
+        "learned_attr_mix_skill": 0.6502,
+        "learned_layer_weights": [
+          0.2484,
+          0.4466,
+          0.305
+        ]
+      }
+    }
+  },
+  "pillar2_embedding_quality": {
+    "bge_m3_zeroshot": {
+      "core_skills_count": 822,
+      "silhouette_cosine": -0.0026,
+      "calinski_harabasz": 12.15,
+      "knn_modularity": 0.4348,
+      "num_communities": 7,
+      "intra_role_skill_sim": 0.7368,
+      "inter_role_skill_sim": 0.7388,
+      "role_cohesion_margin": -0.002
+    },
+    "vanilla_lightgcn": {
+      "core_skills_count": 822,
+      "silhouette_cosine": 0.465,
+      "calinski_harabasz": 214.54,
+      "knn_modularity": 0.6389,
+      "num_communities": 8,
+      "intra_role_skill_sim": 0.5881,
+      "inter_role_skill_sim": 0.1041,
+      "role_cohesion_margin": 0.484
+    },
+    "text_init_relation_lightgcn": {
+      "core_skills_count": 822,
+      "silhouette_cosine": 0.3114,
+      "calinski_harabasz": 114.44,
+      "knn_modularity": 0.667,
+      "num_communities": 6,
+      "intra_role_skill_sim": 0.7183,
+      "inter_role_skill_sim": 0.5017,
+      "role_cohesion_margin": 0.2165
+    }
+  },
+  "jth_sample_skill_bridges": {
+    "fastapi": [
+      {
+        "skill": "pycharm",
+        "gnn_similarity": 0.9712,
+        "jth_degree": 45
+      },
+      {
+        "skill": "pandas",
+        "gnn_similarity": 0.9673,
+        "jth_degree": 179
+      },
+      {
+        "skill": "flask",
+        "gnn_similarity": 0.9659,
+        "jth_degree": 336
+      },
+      {
+        "skill": "numpy",
+        "gnn_similarity": 0.9624,
+        "jth_degree": 80
+      },
+      {
+        "skill": "django",
+        "gnn_similarity": 0.9597,
+        "jth_degree": 699
+      }
+    ],
+    "pytorch": [
+      {
+        "skill": "tensorflow",
+        "gnn_similarity": 0.9912,
+        "jth_degree": 287
+      },
+      {
+        "skill": "keras",
+        "gnn_similarity": 0.9876,
+        "jth_degree": 157
+      },
+      {
+        "skill": "deep learning",
+        "gnn_similarity": 0.9849,
+        "jth_degree": 126
+      },
+      {
+        "skill": "scikit-learn",
+        "gnn_similarity": 0.9812,
+        "jth_degree": 156
+      },
+      {
+        "skill": "matplotlib",
+        "gnn_similarity": 0.9707,
+        "jth_degree": 53
+      }
+    ],
+    "docker": [
+      {
+        "skill": "grafana",
+        "gnn_similarity": 0.9483,
+        "jth_degree": 217
+      },
+      {
+        "skill": "google cloud platform",
+        "gnn_similarity": 0.9408,
+        "jth_degree": 622
+      },
+      {
+        "skill": "kubernetes",
+        "gnn_similarity": 0.9341,
+        "jth_degree": 1853
+      },
+      {
+        "skill": "prometheus",
+        "gnn_similarity": 0.9238,
+        "jth_degree": 151
+      },
+      {
+        "skill": "openstack",
+        "gnn_similarity": 0.9209,
+        "jth_degree": 69
+      }
+    ],
+    "apache spark": [
+      {
+        "skill": "hadoop",
+        "gnn_similarity": 0.986,
+        "jth_degree": 302
+      },
+      {
+        "skill": "spark",
+        "gnn_similarity": 0.9812,
+        "jth_degree": 213
+      },
+      {
+        "skill": "databricks",
+        "gnn_similarity": 0.9706,
+        "jth_degree": 21
+      },
+      {
+        "skill": "hbase",
+        "gnn_similarity": 0.9622,
+        "jth_degree": 40
+      },
+      {
+        "skill": "airflow",
+        "gnn_similarity": 0.9619,
+        "jth_degree": 44
+      }
+    ],
+    "react": [
+      {
+        "skill": "redux",
+        "gnn_similarity": 0.9343,
+        "jth_degree": 773
+      },
+      {
+        "skill": "react-native",
+        "gnn_similarity": 0.9127,
+        "jth_degree": 28
+      },
+      {
+        "skill": "express",
+        "gnn_similarity": 0.909,
+        "jth_degree": 314
+      },
+      {
+        "skill": "react.js",
+        "gnn_similarity": 0.9086,
+        "jth_degree": 3778
+      },
+      {
+        "skill": "nextjs",
+        "gnn_similarity": 0.9065,
+        "jth_degree": 154
+      }
+    ],
+    "spring boot": [
+      {
+        "skill": "spring",
+        "gnn_similarity": 0.9643,
+        "jth_degree": 713
+      },
+      {
+        "skill": "hibernate",
+        "gnn_similarity": 0.9622,
+        "jth_degree": 672
+      },
+      {
+        "skill": "maven",
+        "gnn_similarity": 0.9428,
+        "jth_degree": 343
+      },
+      {
+        "skill": "spring framework",
+        "gnn_similarity": 0.9291,
+        "jth_degree": 59
+      },
+      {
+        "skill": "junit",
+        "gnn_similarity": 0.9247,
+        "jth_degree": 290
+      }
+    ],
+    "postgresql": [
+      {
+        "skill": "mongodb",
+        "gnn_similarity": 0.9462,
+        "jth_degree": 2226
+      },
+      {
+        "skill": "nosql",
+        "gnn_similarity": 0.9411,
+        "jth_degree": 370
+      },
+      {
+        "skill": "logstash",
+        "gnn_similarity": 0.9392,
+        "jth_degree": 22
+      },
+      {
+        "skill": "elasticsearch",
+        "gnn_similarity": 0.9322,
+        "jth_degree": 949
+      },
+      {
+        "skill": "postgres",
+        "gnn_similarity": 0.9303,
+        "jth_degree": 182
+      }
+    ]
+  },
+  "full_model_params": {
+    "train_time_sec": 95.21,
+    "best_epoch": 60,
+    "learned_relation_weights": {
+      "user_job": 0.7686,
+      "skill": 0.1425,
+      "role": 0.0889
+    },
+    "learned_attr_mix_skill": 0.6528,
+    "learned_layer_weights": [
+      0.2518,
+      0.4045,
+      0.3437
+    ]
+  }
+}

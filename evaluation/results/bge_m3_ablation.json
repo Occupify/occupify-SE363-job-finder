@@ -1,0 +1,32 @@
+{
+  "backends": {
+    "pytorch": {
+      "backend": "pytorch",
+      "load_s": 10.08,
+      "rss_mb": 2061.1,
+      "single_p50_ms": 167.87,
+      "single_p95_ms": 255.46,
+      "single_p99_ms": 287.24,
+      "single_mean_ms": 176.13,
+      "batch_docs_per_sec": 18.25
+    },
+    "onnx_int8": {
+      "backend": "onnx_int8",
+      "load_s": 11.3,
+      "rss_mb": 2214.6,
+      "single_p50_ms": 42.41,
+      "single_p95_ms": 94.12,
+      "single_p99_ms": 121.29,
+      "single_mean_ms": 48.72,
+      "batch_docs_per_sec": 35.57
+    }
+  },
+  "comparison": {
+    "p95_speedup_x": 2.71,
+    "p50_speedup_x": 3.96,
+    "batch_speedup_x": 1.95,
+    "ram_reduction_pct": -7.4,
+    "mean_cosine_similarity": 0.9829,
+    "top10_recall_vs_fp32": 0.8233
+  }
+}

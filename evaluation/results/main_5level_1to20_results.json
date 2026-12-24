@@ -1,0 +1,678 @@
+{
+  "benchmark_date": "2026-12-24 13:31:23",
+  "runtime_sec": 109.78,
+  "label_schema": {
+    "0": "Negative Sampling (unseen job)",
+    "1": "Application Made (stopped round 1)",
+    "2": "Qualification / Shortlist",
+    "3": "Resume Sent / 1st Interview",
+    "4": "2nd-4th Interview / Offer Received / Offer Accepted"
+  },
+  "chronological": {
+    "split_name": "Chronological Split (70/15/15, 5-level)",
+    "train_5level_distribution": {
+      "0": 182700,
+      "1": 210,
+      "2": 25658,
+      "3": 4650,
+      "4": 1226
+    },
+    "test_pool_rows": 83131,
+    "test_pool_sessions": 3916,
+    "avg_candidates_per_session": 21.23,
+    "stages": {
+      "0_random_ref": {
+        "ndcg@1": 0.0525,
+        "recall@1": 0.0447,
+        "ndcg@3": 0.1024,
+        "recall@3": 0.1385,
+        "ndcg@5": 0.1406,
+        "recall@5": 0.23,
+        "ndcg@10": 0.2164,
+        "recall@10": 0.461,
+        "mrr": 0.1862
+      },
+      "1_most_popular": {
+        "ndcg@1": 0.0164,
+        "recall@1": 0.0142,
+        "ndcg@3": 0.0516,
+        "recall@3": 0.0776,
+        "ndcg@5": 0.0865,
+        "recall@5": 0.1597,
+        "ndcg@10": 0.1559,
+        "recall@10": 0.3678,
+        "mrr": 0.1332
+      },
+      "2_bm25": {
+        "ndcg@1": 0.4038,
+        "recall@1": 0.3798,
+        "ndcg@3": 0.5215,
+        "recall@3": 0.6004,
+        "ndcg@5": 0.5526,
+        "recall@5": 0.6744,
+        "ndcg@10": 0.5976,
+        "recall@10": 0.8086,
+        "mrr": 0.5521
+      },
+      "3_bge_m3": {
+        "ndcg@1": 0.3018,
+        "recall@1": 0.2779,
+        "ndcg@3": 0.3965,
+        "recall@3": 0.4623,
+        "ndcg@5": 0.439,
+        "recall@5": 0.5637,
+        "ndcg@10": 0.4922,
+        "recall@10": 0.7233,
+        "mrr": 0.4499
+      },
+      "4_plus_xgboost": {
+        "ndcg@1": 0.4119,
+        "recall@1": 0.385,
+        "ndcg@3": 0.5345,
+        "recall@3": 0.6171,
+        "ndcg@5": 0.5685,
+        "recall@5": 0.6983,
+        "ndcg@10": 0.6089,
+        "recall@10": 0.8178,
+        "mrr": 0.5658
+      },
+      "5_plus_gnn": {
+        "ndcg@1": 0.4372,
+        "recall@1": 0.4087,
+        "ndcg@3": 0.5578,
+        "recall@3": 0.6382,
+        "ndcg@5": 0.5899,
+        "recall@5": 0.7149,
+        "ndcg@10": 0.6262,
+        "recall@10": 0.8222,
+        "mrr": 0.586,
+        "fusion_alpha_xgb": 0.6,
+        "gnn_train_sec": 62.84,
+        "gnn_standalone_ndcg@5": 0.5421
+      }
+    },
+    "gnn_standalone_test": {
+      "ndcg@1": 0.376,
+      "recall@1": 0.3507,
+      "ndcg@3": 0.5023,
+      "recall@3": 0.5881,
+      "ndcg@5": 0.5421,
+      "recall@5": 0.6834,
+      "ndcg@10": 0.5829,
+      "recall@10": 0.8046,
+      "mrr": 0.5353
+    },
+    "improvement_vs_old_4level_xgb": {
+      "before_4level_all": {
+        "ndcg@1": 0.4092,
+        "recall@1": 0.3829,
+        "ndcg@3": 0.5389,
+        "recall@3": 0.6257,
+        "ndcg@5": 0.5731,
+        "recall@5": 0.7079,
+        "ndcg@10": 0.6114,
+        "recall@10": 0.8209,
+        "mrr": 0.567
+      },
+      "after_5level_all": {
+        "ndcg@1": 0.4119,
+        "recall@1": 0.385,
+        "ndcg@3": 0.5345,
+        "recall@3": 0.6171,
+        "ndcg@5": 0.5685,
+        "recall@5": 0.6983,
+        "ndcg@10": 0.6089,
+        "recall@10": 0.8178,
+        "mrr": 0.5658
+      },
+      "before_4level_app_made": {
+        "ndcg@1": 0.153,
+        "recall@1": 0.1177,
+        "ndcg@3": 0.2344,
+        "recall@3": 0.2852,
+        "ndcg@5": 0.2802,
+        "recall@5": 0.3966,
+        "ndcg@10": 0.3476,
+        "recall@10": 0.5948,
+        "mrr": 0.3172,
+        "sessions": 1457
+      },
+      "after_5level_app_made": {
+        "ndcg@1": 0.1549,
+        "recall@1": 0.1176,
+        "ndcg@3": 0.2207,
+        "recall@3": 0.2621,
+        "ndcg@5": 0.2682,
+        "recall@5": 0.376,
+        "ndcg@10": 0.338,
+        "recall@10": 0.581,
+        "mrr": 0.3117,
+        "sessions": 1457
+      },
+      "delta_all_recall@5": -0.0096,
+      "delta_all_ndcg@5": -0.0046,
+      "delta_app_made_recall@5": -0.0206,
+      "delta_app_made_ndcg@5": -0.012,
+      "delta_app_made_mrr": -0.0055
+    },
+    "offer_imbalance_study": {
+      "main_5level_checkpoint": "D:\\Occupify\\occupify-SE363-job-finder\\ml_training\\models\\best_xgb_ranker_5level.json",
+      "offer_tuned_checkpoint": "D:\\Occupify\\occupify-SE363-job-finder\\ml_training\\models\\best_xgb_ranker_5level_offer_tuned.json",
+      "best_strategy_key": "after_group_weight_5x",
+      "best_strategy_description": "Sau 2: Trọng số nhóm Offer (5x)",
+      "deltas_best_minus_baseline": {
+        "overall_recall@5": -0.0034,
+        "overall_ndcg@5": -0.0013,
+        "offer_recall@5": 0.0097,
+        "offer_ndcg@5": 0.0268,
+        "offer_mrr": 0.0312
+      },
+      "experiments": {
+        "before_baseline": {
+          "description": "Trước: Baseline XGBRanker (5 mức)",
+          "config": {
+            "label_map": null,
+            "offer_w": 1.0,
+            "interview_w": 1.0,
+            "pair_method": "mean"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5936,
+              "recall@1": 0.5498,
+              "ndcg@3": 0.7201,
+              "recall@3": 0.8045,
+              "ndcg@5": 0.7535,
+              "recall@5": 0.8825,
+              "ndcg@10": 0.7792,
+              "recall@10": 0.9569,
+              "mrr": 0.7367
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5448,
+              "recall@1": 0.5006,
+              "ndcg@3": 0.6859,
+              "recall@3": 0.7895,
+              "ndcg@5": 0.7314,
+              "recall@5": 0.8937,
+              "mrr": 0.7
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5055,
+              "recall@1": 0.489,
+              "ndcg@3": 0.6839,
+              "recall@3": 0.8077,
+              "ndcg@5": 0.7283,
+              "recall@5": 0.9176,
+              "ndcg@10": 0.7446,
+              "recall@10": 0.967,
+              "mrr": 0.6766
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.4124,
+              "recall@1": 0.3855,
+              "ndcg@3": 0.5345,
+              "recall@3": 0.6169,
+              "ndcg@5": 0.5686,
+              "recall@5": 0.6982,
+              "ndcg@10": 0.6091,
+              "recall@10": 0.8178,
+              "mrr": 0.5661
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5842,
+              "recall@1": 0.5627,
+              "ndcg@3": 0.7385,
+              "recall@3": 0.8476,
+              "ndcg@5": 0.7709,
+              "recall@5": 0.924,
+              "mrr": 0.7331
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5243,
+              "recall@1": 0.5243,
+              "ndcg@3": 0.7179,
+              "recall@3": 0.8544,
+              "ndcg@5": 0.7501,
+              "recall@5": 0.932,
+              "ndcg@10": 0.7652,
+              "recall@10": 0.9806,
+              "mrr": 0.695
+            }
+          }
+        },
+        "after_group_weight_3x": {
+          "description": "Sau 1: Trọng số nhóm Offer (3x)",
+          "config": {
+            "label_map": null,
+            "offer_w": 3.0,
+            "interview_w": 1.5,
+            "pair_method": "topk"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5933,
+              "recall@1": 0.5485,
+              "ndcg@3": 0.7205,
+              "recall@3": 0.8057,
+              "ndcg@5": 0.753,
+              "recall@5": 0.882,
+              "ndcg@10": 0.7782,
+              "recall@10": 0.955,
+              "mrr": 0.7362
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5389,
+              "recall@1": 0.4938,
+              "ndcg@3": 0.6841,
+              "recall@3": 0.7911,
+              "ndcg@5": 0.7287,
+              "recall@5": 0.8932,
+              "mrr": 0.6966
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5165,
+              "recall@1": 0.5,
+              "ndcg@3": 0.6894,
+              "recall@3": 0.8077,
+              "ndcg@5": 0.7338,
+              "recall@5": 0.9176,
+              "ndcg@10": 0.754,
+              "recall@10": 0.978,
+              "mrr": 0.685
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.4097,
+              "recall@1": 0.3839,
+              "ndcg@3": 0.5364,
+              "recall@3": 0.6215,
+              "ndcg@5": 0.5695,
+              "recall@5": 0.6994,
+              "ndcg@10": 0.6102,
+              "recall@10": 0.8196,
+              "mrr": 0.5654
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.593,
+              "recall@1": 0.57,
+              "ndcg@3": 0.7417,
+              "recall@3": 0.8487,
+              "ndcg@5": 0.7715,
+              "recall@5": 0.9185,
+              "mrr": 0.737
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5437,
+              "recall@1": 0.5437,
+              "ndcg@3": 0.7276,
+              "recall@3": 0.8544,
+              "ndcg@5": 0.7602,
+              "recall@5": 0.932,
+              "ndcg@10": 0.7753,
+              "recall@10": 0.9806,
+              "mrr": 0.7085
+            }
+          }
+        },
+        "after_group_weight_5x": {
+          "description": "Sau 2: Trọng số nhóm Offer (5x)",
+          "config": {
+            "label_map": null,
+            "offer_w": 5.0,
+            "interview_w": 2.0,
+            "pair_method": "topk"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5969,
+              "recall@1": 0.5518,
+              "ndcg@3": 0.7218,
+              "recall@3": 0.8054,
+              "ndcg@5": 0.7545,
+              "recall@5": 0.8826,
+              "ndcg@10": 0.7799,
+              "recall@10": 0.9563,
+              "mrr": 0.7377
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5536,
+              "recall@1": 0.505,
+              "ndcg@3": 0.6874,
+              "recall@3": 0.7894,
+              "ndcg@5": 0.7319,
+              "recall@5": 0.8905,
+              "mrr": 0.7036
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5495,
+              "recall@1": 0.533,
+              "ndcg@3": 0.7006,
+              "recall@3": 0.8077,
+              "ndcg@5": 0.7496,
+              "recall@5": 0.9231,
+              "ndcg@10": 0.7633,
+              "recall@10": 0.967,
+              "mrr": 0.7025
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.412,
+              "recall@1": 0.3856,
+              "ndcg@3": 0.5352,
+              "recall@3": 0.6182,
+              "ndcg@5": 0.5673,
+              "recall@5": 0.6948,
+              "ndcg@10": 0.6091,
+              "recall@10": 0.8186,
+              "mrr": 0.5645
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5952,
+              "recall@1": 0.5733,
+              "ndcg@3": 0.7467,
+              "recall@3": 0.853,
+              "ndcg@5": 0.7789,
+              "recall@5": 0.9283,
+              "mrr": 0.7421
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5631,
+              "recall@1": 0.5631,
+              "ndcg@3": 0.7434,
+              "recall@3": 0.8641,
+              "ndcg@5": 0.7769,
+              "recall@5": 0.9417,
+              "ndcg@10": 0.7892,
+              "recall@10": 0.9806,
+              "mrr": 0.7262
+            }
+          }
+        },
+        "after_gain_mapping": {
+          "description": "Sau 3: Gain Mapping {0,1,2,4,8}",
+          "config": {
+            "label_map": {
+              "0": 0,
+              "1": 1,
+              "2": 2,
+              "3": 4,
+              "4": 8
+            },
+            "offer_w": 1.0,
+            "interview_w": 1.0,
+            "pair_method": "topk"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5942,
+              "recall@1": 0.5491,
+              "ndcg@3": 0.7212,
+              "recall@3": 0.806,
+              "ndcg@5": 0.7549,
+              "recall@5": 0.8849,
+              "ndcg@10": 0.7797,
+              "recall@10": 0.9568,
+              "mrr": 0.7371
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5448,
+              "recall@1": 0.4984,
+              "ndcg@3": 0.6886,
+              "recall@3": 0.7977,
+              "ndcg@5": 0.7313,
+              "recall@5": 0.8946,
+              "mrr": 0.6994
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5055,
+              "recall@1": 0.4945,
+              "ndcg@3": 0.6805,
+              "recall@3": 0.7967,
+              "ndcg@5": 0.7321,
+              "recall@5": 0.9176,
+              "ndcg@10": 0.7418,
+              "recall@10": 0.9451,
+              "mrr": 0.6798
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.4115,
+              "recall@1": 0.3849,
+              "ndcg@3": 0.5348,
+              "recall@3": 0.6173,
+              "ndcg@5": 0.5689,
+              "recall@5": 0.6991,
+              "ndcg@10": 0.6094,
+              "recall@10": 0.8191,
+              "mrr": 0.5651
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5952,
+              "recall@1": 0.5737,
+              "ndcg@3": 0.7468,
+              "recall@3": 0.8541,
+              "ndcg@5": 0.7753,
+              "recall@5": 0.9207,
+              "mrr": 0.7407
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5728,
+              "recall@1": 0.5728,
+              "ndcg@3": 0.7396,
+              "recall@3": 0.8544,
+              "ndcg@5": 0.7726,
+              "recall@5": 0.932,
+              "ndcg@10": 0.7886,
+              "recall@10": 0.9806,
+              "mrr": 0.7259
+            }
+          }
+        },
+        "after_merge_interview_offer": {
+          "description": "Sau 4: Gộp Interview + Offer (3+4->3)",
+          "config": {
+            "label_map": {
+              "0": 0,
+              "1": 1,
+              "2": 2,
+              "3": 3,
+              "4": 3
+            },
+            "offer_w": 1.0,
+            "interview_w": 1.0,
+            "pair_method": "topk"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5903,
+              "recall@1": 0.5465,
+              "ndcg@3": 0.7166,
+              "recall@3": 0.8021,
+              "ndcg@5": 0.7506,
+              "recall@5": 0.8814,
+              "ndcg@10": 0.7756,
+              "recall@10": 0.9527,
+              "mrr": 0.7335
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.536,
+              "recall@1": 0.4945,
+              "ndcg@3": 0.6797,
+              "recall@3": 0.783,
+              "ndcg@5": 0.7253,
+              "recall@5": 0.8875,
+              "mrr": 0.6934
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.4945,
+              "recall@1": 0.478,
+              "ndcg@3": 0.6726,
+              "recall@3": 0.7967,
+              "ndcg@5": 0.7307,
+              "recall@5": 0.9396,
+              "ndcg@10": 0.7404,
+              "recall@10": 0.967,
+              "mrr": 0.6726
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.4015,
+              "recall@1": 0.3759,
+              "ndcg@3": 0.5262,
+              "recall@3": 0.6093,
+              "ndcg@5": 0.5586,
+              "recall@5": 0.6863,
+              "ndcg@10": 0.598,
+              "recall@10": 0.8036,
+              "mrr": 0.556
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5733,
+              "recall@1": 0.5503,
+              "ndcg@3": 0.7333,
+              "recall@3": 0.8454,
+              "ndcg@5": 0.7666,
+              "recall@5": 0.9236,
+              "mrr": 0.7287
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.5243,
+              "recall@1": 0.5243,
+              "ndcg@3": 0.7082,
+              "recall@3": 0.835,
+              "ndcg@5": 0.7479,
+              "recall@5": 0.932,
+              "ndcg@10": 0.7601,
+              "recall@10": 0.9709,
+              "mrr": 0.692
+            }
+          }
+        },
+        "after_combined_weight_gain": {
+          "description": "Sau 5: Trọng số (3x) + Gain {0,1,2,4,8}",
+          "config": {
+            "label_map": {
+              "0": 0,
+              "1": 1,
+              "2": 2,
+              "3": 4,
+              "4": 8
+            },
+            "offer_w": 3.0,
+            "interview_w": 1.5,
+            "pair_method": "topk"
+          },
+          "val": {
+            "overall_sessions": 3915,
+            "high_intent_sessions": 681,
+            "offer_sessions": 91,
+            "overall": {
+              "ndcg@1": 0.5962,
+              "recall@1": 0.5514,
+              "ndcg@3": 0.7229,
+              "recall@3": 0.8093,
+              "ndcg@5": 0.7606,
+              "recall@5": 0.8963,
+              "ndcg@10": 0.782,
+              "recall@10": 0.9569,
+              "mrr": 0.7409
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5272,
+              "recall@1": 0.4837,
+              "ndcg@3": 0.679,
+              "recall@3": 0.7894,
+              "ndcg@5": 0.7244,
+              "recall@5": 0.8937,
+              "mrr": 0.6906
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.4835,
+              "recall@1": 0.467,
+              "ndcg@3": 0.6694,
+              "recall@3": 0.7967,
+              "ndcg@5": 0.7185,
+              "recall@5": 0.9176,
+              "ndcg@10": 0.7351,
+              "recall@10": 0.967,
+              "mrr": 0.6652
+            }
+          },
+          "test": {
+            "overall_sessions": 3916,
+            "high_intent_sessions": 457,
+            "offer_sessions": 103,
+            "overall": {
+              "ndcg@1": 0.4586,
+              "recall@1": 0.4263,
+              "ndcg@3": 0.5883,
+              "recall@3": 0.6745,
+              "ndcg@5": 0.6202,
+              "recall@5": 0.7493,
+              "ndcg@10": 0.6485,
+              "recall@10": 0.8341,
+              "mrr": 0.6123
+            },
+            "high_intent_ge3": {
+              "ndcg@1": 0.5842,
+              "recall@1": 0.5602,
+              "ndcg@3": 0.7303,
+              "recall@3": 0.8359,
+              "ndcg@5": 0.7663,
+              "recall@5": 0.9203,
+              "mrr": 0.7311
+            },
+            "offer_eq4": {
+              "ndcg@1": 0.534,
+              "recall@1": 0.534,
+              "ndcg@3": 0.713,
+              "recall@3": 0.835,
+              "ndcg@5": 0.7452,
+              "recall@5": 0.9126,
+              "ndcg@10": 0.7621,
+              "recall@10": 0.9612,
+              "mrr": 0.6985
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,822 @@
+{
+  "data_cleaning_impact": {
+    "raw_crawled_jobs": 3343,
+    "it_jobs_total": 2789,
+    "it_jobs_clean": 2707,
+    "headhunter_jobs_filtered": 82,
+    "skills_backfilled_from_title": 236,
+    "it_jobs_with_skills_after_clean": 2509,
+    "it_jobs_with_skills_pct": 92.69,
+    "exact_jth_skill_jobs_pct": 85.08,
+    "num_role_nodes": 5,
+    "num_skill_nodes": 84,
+    "num_company_nodes": 99,
+    "num_skill_bridge_edges": 184,
+    "num_company_skill_edges": 378
+  },
+  "vn_skill_bridges_spotlight": {
+    "python": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 355,
+      "top_bridges": [
+        {
+          "skill": "fastapi",
+          "gnn_similarity": 0.8801,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "deep learning",
+          "gnn_similarity": 0.8755,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "machine learning",
+          "gnn_similarity": 0.8364,
+          "vn_job_count": 78
+        },
+        {
+          "skill": "nlp",
+          "gnn_similarity": 0.776,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "data science",
+          "gnn_similarity": 0.7742,
+          "vn_job_count": 38
+        }
+      ]
+    },
+    "fastapi": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 24,
+      "top_bridges": [
+        {
+          "skill": "deep learning",
+          "gnn_similarity": 0.9443,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "nlp",
+          "gnn_similarity": 0.9333,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "mlops",
+          "gnn_similarity": 0.917,
+          "vn_job_count": 20
+        },
+        {
+          "skill": "artificial intelligence",
+          "gnn_similarity": 0.9125,
+          "vn_job_count": 265
+        },
+        {
+          "skill": "oop",
+          "gnn_similarity": 0.9109,
+          "vn_job_count": 23
+        }
+      ]
+    },
+    "pytorch": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 14,
+      "top_bridges": [
+        {
+          "skill": "deep learning",
+          "gnn_similarity": 0.9849,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "nlp",
+          "gnn_similarity": 0.9552,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "fastapi",
+          "gnn_similarity": 0.9533,
+          "vn_job_count": 24
+        },
+        {
+          "skill": "data science",
+          "gnn_similarity": 0.9396,
+          "vn_job_count": 38
+        },
+        {
+          "skill": "data modeling",
+          "gnn_similarity": 0.9312,
+          "vn_job_count": 27
+        }
+      ]
+    },
+    "generative ai": {
+      "source_mode": "bge_m3_inductive_oov",
+      "vn_job_count": 27,
+      "top_bridges": [
+        {
+          "skill": "artificial intelligence",
+          "gnn_similarity": 0.9783,
+          "vn_job_count": 265
+        },
+        {
+          "skill": "mlops",
+          "gnn_similarity": 0.9715,
+          "vn_job_count": 20
+        },
+        {
+          "skill": "leadership",
+          "gnn_similarity": 0.969,
+          "vn_job_count": 31
+        },
+        {
+          "skill": "oop",
+          "gnn_similarity": 0.9689,
+          "vn_job_count": 23
+        },
+        {
+          "skill": "data warehousing",
+          "gnn_similarity": 0.9571,
+          "vn_job_count": 26
+        }
+      ]
+    },
+    "llm": {
+      "source_mode": "bge_m3_inductive_oov",
+      "vn_job_count": 68,
+      "top_bridges": [
+        {
+          "skill": "oop",
+          "gnn_similarity": 0.9761,
+          "vn_job_count": 23
+        },
+        {
+          "skill": "mlops",
+          "gnn_similarity": 0.9652,
+          "vn_job_count": 20
+        },
+        {
+          "skill": "computer vision",
+          "gnn_similarity": 0.9353,
+          "vn_job_count": 26
+        },
+        {
+          "skill": "generative ai",
+          "gnn_similarity": 0.9318,
+          "vn_job_count": 27
+        },
+        {
+          "skill": "penetration testing",
+          "gnn_similarity": 0.93,
+          "vn_job_count": 21
+        }
+      ]
+    },
+    "docker": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 80,
+      "top_bridges": [
+        {
+          "skill": "google cloud platform",
+          "gnn_similarity": 0.9408,
+          "vn_job_count": 21
+        },
+        {
+          "skill": "kubernetes",
+          "gnn_similarity": 0.9341,
+          "vn_job_count": 61
+        },
+        {
+          "skill": "devsecops",
+          "gnn_similarity": 0.9192,
+          "vn_job_count": 25
+        },
+        {
+          "skill": "postgresql",
+          "gnn_similarity": 0.8985,
+          "vn_job_count": 68
+        },
+        {
+          "skill": "aws",
+          "gnn_similarity": 0.8935,
+          "vn_job_count": 139
+        }
+      ]
+    },
+    "kubernetes": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 61,
+      "top_bridges": [
+        {
+          "skill": "terraform",
+          "gnn_similarity": 0.9584,
+          "vn_job_count": 28
+        },
+        {
+          "skill": "devops",
+          "gnn_similarity": 0.9467,
+          "vn_job_count": 130
+        },
+        {
+          "skill": "aws",
+          "gnn_similarity": 0.9358,
+          "vn_job_count": 139
+        },
+        {
+          "skill": "docker",
+          "gnn_similarity": 0.9341,
+          "vn_job_count": 80
+        },
+        {
+          "skill": "cloud computing",
+          "gnn_similarity": 0.9023,
+          "vn_job_count": 114
+        }
+      ]
+    },
+    "apache spark": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 14,
+      "top_bridges": [
+        {
+          "skill": "big data",
+          "gnn_similarity": 0.952,
+          "vn_job_count": 25
+        },
+        {
+          "skill": "data modeling",
+          "gnn_similarity": 0.9493,
+          "vn_job_count": 27
+        },
+        {
+          "skill": "data engineering",
+          "gnn_similarity": 0.9493,
+          "vn_job_count": 43
+        },
+        {
+          "skill": "data science",
+          "gnn_similarity": 0.9415,
+          "vn_job_count": 38
+        },
+        {
+          "skill": "nlp",
+          "gnn_similarity": 0.9411,
+          "vn_job_count": 24
+        }
+      ]
+    },
+    "react": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 111,
+      "top_bridges": [
+        {
+          "skill": "next.js",
+          "gnn_similarity": 0.8906,
+          "vn_job_count": 23
+        },
+        {
+          "skill": "typescript",
+          "gnn_similarity": 0.8899,
+          "vn_job_count": 84
+        },
+        {
+          "skill": "node.js",
+          "gnn_similarity": 0.8605,
+          "vn_job_count": 75
+        },
+        {
+          "skill": "javascript",
+          "gnn_similarity": 0.8369,
+          "vn_job_count": 91
+        },
+        {
+          "skill": "mongodb",
+          "gnn_similarity": 0.819,
+          "vn_job_count": 27
+        }
+      ]
+    },
+    "spring boot": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 103,
+      "top_bridges": [
+        {
+          "skill": "java",
+          "gnn_similarity": 0.9083,
+          "vn_job_count": 233
+        },
+        {
+          "skill": "angular",
+          "gnn_similarity": 0.838,
+          "vn_job_count": 32
+        },
+        {
+          "skill": "kafka",
+          "gnn_similarity": 0.8121,
+          "vn_job_count": 36
+        },
+        {
+          "skill": "software architecture",
+          "gnn_similarity": 0.7949,
+          "vn_job_count": 86
+        },
+        {
+          "skill": "artificial intelligence",
+          "gnn_similarity": 0.7945,
+          "vn_job_count": 265
+        }
+      ]
+    },
+    "business analysis": {
+      "source_mode": "jth_direct",
+      "vn_job_count": 205,
+      "top_bridges": [
+        {
+          "skill": "stakeholder management",
+          "gnn_similarity": 0.9111,
+          "vn_job_count": 42
+        },
+        {
+          "skill": "risk management",
+          "gnn_similarity": 0.8987,
+          "vn_job_count": 35
+        },
+        {
+          "skill": "erp",
+          "gnn_similarity": 0.8932,
+          "vn_job_count": 47
+        },
+        {
+          "skill": "agile",
+          "gnn_similarity": 0.8883,
+          "vn_job_count": 143
+        },
+        {
+          "skill": "jira",
+          "gnn_similarity": 0.8788,
+          "vn_job_count": 53
+        }
+      ]
+    }
+  },
+  "top_cross_role_bridge_skills": [
+    {
+      "skill": "ui/ux design",
+      "job_count": 47,
+      "role_entropy": 2.3,
+      "role_distribution": {
+        "project": 9,
+        "software": 10,
+        "ai": 12,
+        "data": 7,
+        "devops_cloud": 9
+      }
+    },
+    {
+      "skill": "risk management",
+      "job_count": 35,
+      "role_entropy": 2.292,
+      "role_distribution": {
+        "software": 5,
+        "data": 8,
+        "devops_cloud": 9,
+        "ai": 7,
+        "project": 6
+      }
+    },
+    {
+      "skill": "team management",
+      "job_count": 57,
+      "role_entropy": 2.206,
+      "role_distribution": {
+        "software": 8,
+        "ai": 7,
+        "data": 9,
+        "devops_cloud": 20,
+        "project": 13
+      }
+    },
+    {
+      "skill": "rest api",
+      "job_count": 130,
+      "role_entropy": 2.184,
+      "role_distribution": {
+        "ai": 24,
+        "data": 39,
+        "devops_cloud": 22,
+        "software": 36,
+        "project": 9
+      }
+    },
+    {
+      "skill": "leadership",
+      "job_count": 31,
+      "role_entropy": 2.173,
+      "role_distribution": {
+        "devops_cloud": 9,
+        "project": 3,
+        "software": 3,
+        "data": 7,
+        "ai": 9
+      }
+    },
+    {
+      "skill": "erp",
+      "job_count": 47,
+      "role_entropy": 2.115,
+      "role_distribution": {
+        "project": 17,
+        "software": 7,
+        "ai": 7,
+        "data": 13,
+        "devops_cloud": 3
+      }
+    },
+    {
+      "skill": "test automation",
+      "job_count": 78,
+      "role_entropy": 2.11,
+      "role_distribution": {
+        "software": 32,
+        "ai": 13,
+        "data": 11,
+        "devops_cloud": 16,
+        "project": 6
+      }
+    },
+    {
+      "skill": "stakeholder management",
+      "job_count": 42,
+      "role_entropy": 2.088,
+      "role_distribution": {
+        "devops_cloud": 7,
+        "project": 12,
+        "data": 15,
+        "software": 2,
+        "ai": 6
+      }
+    },
+    {
+      "skill": "figma",
+      "job_count": 25,
+      "role_entropy": 2.084,
+      "role_distribution": {
+        "data": 4,
+        "software": 8,
+        "project": 8,
+        "devops_cloud": 1,
+        "ai": 4
+      }
+    },
+    {
+      "skill": "microservices",
+      "job_count": 79,
+      "role_entropy": 2.069,
+      "role_distribution": {
+        "ai": 21,
+        "devops_cloud": 26,
+        "data": 12,
+        "software": 18,
+        "project": 2
+      }
+    },
+    {
+      "skill": "postgresql",
+      "job_count": 68,
+      "role_entropy": 2.002,
+      "role_distribution": {
+        "software": 20,
+        "data": 24,
+        "devops_cloud": 10,
+        "project": 1,
+        "ai": 13
+      }
+    },
+    {
+      "skill": "kafka",
+      "job_count": 36,
+      "role_entropy": 1.999,
+      "role_distribution": {
+        "data": 15,
+        "software": 11,
+        "ai": 4,
+        "project": 3,
+        "devops_cloud": 3
+      }
+    }
+  ],
+  "vn_company_talent_clusters": [
+    {
+      "cluster_id": 0,
+      "num_companies": 42,
+      "top_roles": [
+        "data",
+        "ai",
+        "project"
+      ],
+      "signature_skills": [
+        "sql",
+        "python",
+        "data analysis",
+        "artificial intelligence",
+        "business analysis",
+        "java",
+        "product management",
+        "agile"
+      ],
+      "top_companies": [
+        {
+          "company": "MB Bank",
+          "jobs": 105
+        },
+        {
+          "company": "PVcomBank",
+          "jobs": 39
+        },
+        {
+          "company": "VPBank",
+          "jobs": 17
+        },
+        {
+          "company": "Techcombank",
+          "jobs": 16
+        },
+        {
+          "company": "ABBANK",
+          "jobs": 15
+        },
+        {
+          "company": "Shinhan Vietnam Finance Company Limited",
+          "jobs": 15
+        }
+      ]
+    },
+    {
+      "cluster_id": 1,
+      "num_companies": 34,
+      "top_roles": [
+        "software",
+        "devops_cloud",
+        "ai"
+      ],
+      "signature_skills": [
+        "python",
+        "artificial intelligence",
+        "software testing",
+        "java",
+        "devops",
+        "cloud computing",
+        "agile",
+        "cybersecurity"
+      ],
+      "top_companies": [
+        {
+          "company": "Bosch Global Software Technologies",
+          "jobs": 57
+        },
+        {
+          "company": "MobiFone",
+          "jobs": 49
+        },
+        {
+          "company": "Viettel Group",
+          "jobs": 45
+        },
+        {
+          "company": "VNPT",
+          "jobs": 43
+        },
+        {
+          "company": "LG Vietnam",
+          "jobs": 33
+        },
+        {
+          "company": "Huawei Vietnam",
+          "jobs": 27
+        }
+      ]
+    },
+    {
+      "cluster_id": 2,
+      "num_companies": 4,
+      "top_roles": [
+        "software",
+        "devops_cloud",
+        "ai"
+      ],
+      "signature_skills": [
+        "c++",
+        "embedded systems",
+        "python",
+        ".net",
+        "java",
+        "sql",
+        "typescript",
+        "react"
+      ],
+      "top_companies": [
+        {
+          "company": "CÔNG TY TNHH VIỆT GLOBAL",
+          "jobs": 10
+        },
+        {
+          "company": "IVC (ISB Vietnam)",
+          "jobs": 7
+        },
+        {
+          "company": "DXC Luxoft Vietnam",
+          "jobs": 6
+        },
+        {
+          "company": "Rikkeisoft",
+          "jobs": 5
+        }
+      ]
+    },
+    {
+      "cluster_id": 3,
+      "num_companies": 12,
+      "top_roles": [
+        "software",
+        "devops_cloud",
+        "project"
+      ],
+      "signature_skills": [
+        "java",
+        "python",
+        "aws",
+        "ui/ux design",
+        "node.js",
+        "react",
+        "sql",
+        "typescript"
+      ],
+      "top_companies": [
+        {
+          "company": "ANDPAD VietNam Co., Ltd",
+          "jobs": 16
+        },
+        {
+          "company": "ONE Tech Stop Vietnam Company Ltd",
+          "jobs": 12
+        },
+        {
+          "company": "GoTymeX",
+          "jobs": 10
+        },
+        {
+          "company": "GEM Corporation",
+          "jobs": 9
+        },
+        {
+          "company": "CÔNG TY TNHH NEXTEDGE",
+          "jobs": 8
+        },
+        {
+          "company": "8Seneca",
+          "jobs": 8
+        }
+      ]
+    },
+    {
+      "cluster_id": 4,
+      "num_companies": 7,
+      "top_roles": [
+        "devops_cloud",
+        "data",
+        "software"
+      ],
+      "signature_skills": [
+        "aws",
+        "devops",
+        "ci/cd",
+        "spring boot",
+        "sql",
+        "python",
+        "linux",
+        "artificial intelligence"
+      ],
+      "top_companies": [
+        {
+          "company": "ITviec Recruitment Consulting",
+          "jobs": 25
+        },
+        {
+          "company": "EPAM Vietnam",
+          "jobs": 7
+        },
+        {
+          "company": "HD Securities Corporation",
+          "jobs": 7
+        },
+        {
+          "company": "CareerLink Asia",
+          "jobs": 7
+        },
+        {
+          "company": "DatVietVAC",
+          "jobs": 6
+        },
+        {
+          "company": "YUM! Digital & Technology",
+          "jobs": 6
+        }
+      ]
+    }
+  ],
+  "top_talent_competing_company_pairs": [
+    {
+      "company_a": "PVcomBank",
+      "company_b": "VPBank",
+      "gnn_talent_similarity": 0.9967,
+      "shared_top_skills": [
+        "data analysis",
+        "sql"
+      ]
+    },
+    {
+      "company_a": "Bosch Global Software Technologies",
+      "company_b": "Viettel Group",
+      "gnn_talent_similarity": 0.9957,
+      "shared_top_skills": [
+        "artificial intelligence"
+      ]
+    },
+    {
+      "company_a": "PVcomBank",
+      "company_b": "Tổng Công Ty Bưu Điện Việt Nam - VIETNAMPOST",
+      "gnn_talent_similarity": 0.9928,
+      "shared_top_skills": [
+        "sql"
+      ]
+    },
+    {
+      "company_a": "Techcombank",
+      "company_b": "One Mount Group",
+      "gnn_talent_similarity": 0.9925,
+      "shared_top_skills": []
+    },
+    {
+      "company_a": "Shinhan Vietnam Finance Company Limited",
+      "company_b": "Ngân hàng Lộc Phát Việt Nam LPBank",
+      "gnn_talent_similarity": 0.992,
+      "shared_top_skills": []
+    },
+    {
+      "company_a": "Chi Nhánh Trung Tâm Công Nghệ Thông Tin Tập Đoàn Bảo Việt",
+      "company_b": "Tổng Công Ty Bưu Điện Việt Nam - VIETNAMPOST",
+      "gnn_talent_similarity": 0.9905,
+      "shared_top_skills": [
+        "sql"
+      ]
+    },
+    {
+      "company_a": "VPBank",
+      "company_b": "Tổng Công Ty Bưu Điện Việt Nam - VIETNAMPOST",
+      "gnn_talent_similarity": 0.9901,
+      "shared_top_skills": [
+        "data management",
+        "sql",
+        "python"
+      ]
+    },
+    {
+      "company_a": "VNPT",
+      "company_b": "LG Vietnam",
+      "gnn_talent_similarity": 0.9897,
+      "shared_top_skills": [
+        "linux"
+      ]
+    },
+    {
+      "company_a": "PVcomBank",
+      "company_b": "FE Credit",
+      "gnn_talent_similarity": 0.9891,
+      "shared_top_skills": [
+        "data analysis",
+        "agile",
+        "sql"
+      ]
+    },
+    {
+      "company_a": "FPT Software",
+      "company_b": "Techcombank",
+      "gnn_talent_similarity": 0.9885,
+      "shared_top_skills": [
+        "java"
+      ]
+    },
+    {
+      "company_a": "MobiFone",
+      "company_b": "VNPT",
+      "gnn_talent_similarity": 0.9885,
+      "shared_top_skills": [
+        "cybersecurity"
+      ]
+    },
+    {
+      "company_a": "Vingroup / VinTech",
+      "company_b": "Galaxy Digital Holdings Co., Ltd (GH)",
+      "gnn_talent_similarity": 0.9885,
+      "shared_top_skills": []
+    }
+  ]
+}
